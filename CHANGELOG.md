@@ -1,8 +1,9 @@
 # Changes
 
-## Unreleased
+## 2.1.2 (unreleased)
 
-Fixes in the C code only: there is nothing to `ALTER EXTENSION`, and nothing stored changes.
+**Upgrading:** install the new files, then `ALTER EXTENSION postcode UPDATE;`, which is needed only for the change to privileges. The
+rest is in the C code, which new sessions pick up as soon as it is installed. Nothing stored changes.
 
 * **A very deep or very long pattern could crash the server**, for any user able to call `postal_code_pattern_check()` and the other
   functions that take a pattern. Optional parts in a template may now be nested at most 30 deep, as groups in a regular expression
@@ -10,6 +11,13 @@ Fixes in the C code only: there is nothing to `ALTER EXTENSION`, and nothing sto
   is refused now.
 * **`%` and `postal_prefix()` with a constant fragment ignored the usual tidying of input**, so `pc % 'US-90210 '` (a trailing space)
   left out the ZIP+4 codes that the same text in a column matched. Both now give the column's answer.
+* **Some short patterns ran for minutes or hours and could not be cancelled**, by `statement_timeout`, `pg_cancel_backend()` or
+  `pg_terminate_backend()`. Compiling and checking a pattern now stop when told to, and the work is limited: a pattern that repeats
+  something empty millions of times is refused as too large, and the check that named parts are unambiguous falls back to looking at a
+  sample of the codes, and says so, when an exact answer would take too long.
+* **Only the extension's owner and superusers could use `postal_code`**: for anyone else even `'US-90210'::postal_code` was "permission
+  denied". Everyone may now read the three tables and views it looks things up in (`postal_code_country_formats`,
+  `postal_code_languages`, `postal_code_format_parts`). Changing them still takes privileges of its own.
 
 Also changed:
 

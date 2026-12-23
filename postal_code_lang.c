@@ -1,4 +1,5 @@
 #include <postgres.h>
+#include <miscadmin.h>
 #include <executor/spi.h>
 #include <utils/builtins.h>
 #include <utils/inval.h>
@@ -23,6 +24,17 @@ static bool           stale = false;
 static bool           callback_registered = false;
 static SPIPlanPtr     lang_plan = NULL;
 static SPIPlanPtr     parts_plan = NULL;
+
+// Tells the pattern engine to stop once this statement has been cancelled or the session terminated. Only then: the
+// CHECK_FOR_INTERRUPTS() that follows every call into the engine must be certain to raise the error, since a stopped
+// call has no useful result.
+static bool cancel_pending (void) {
+   return InterruptPending && InterruptHoldoffCount == 0 && CritSectionCount == 0 &&
+          (ProcDiePending || (QueryCancelPending && QueryCancelHoldoffCount == 0));
+}
+
+void _PG_init (void);
+void _PG_init (void) { pc_pattern_set_stop(cancel_pending); }
 
 static void languages_changed (Datum arg, Oid relid) {
    stale = true;                                // emptied at the next lookup, never under a caller's feet
@@ -79,11 +91,12 @@ const pc_pattern *pc_language_for (const char iso2[2], int version) {
       Datum d = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull);
       char *regex = TextDatumGetCString(d);
       char err[200];
+      if (ncached == CACHE_SLOTS) { MemoryContextReset(langctx); ncached = 0; npcached = 0; }
       pat = pc_pattern_compile(regex, ctx_alloc, err, sizeof err);
+      CHECK_FOR_INTERRUPTS();
       if (!pat)
          ereport(ERROR, (errcode(ERRCODE_DATA_CORRUPTED),
                          errmsg("postal_code_languages holds an invalid pattern for %s version %d: %s", cc, version, err)));
-      if (ncached == CACHE_SLOTS) { MemoryContextReset(langctx); ncached = 0; npcached = 0; pat = pc_pattern_compile(regex, ctx_alloc, err, sizeof err); }
       cache[ncached].iso2[0] = iso2[0];
       cache[ncached].iso2[1] = iso2[1];
       cache[ncached].version = version;
@@ -143,11 +156,12 @@ const pc_parts *pc_parts_for (const char iso2[2], int fmt) {
       Datum d = SPI_getbinval(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1, &isnull);
       char *regex = TextDatumGetCString(d);
       char err[200];
+      if (npcached == CACHE_SLOTS) { MemoryContextReset(langctx); ncached = 0; npcached = 0; }
       parts = pc_parts_compile(regex, ctx_alloc, err, sizeof err);
+      CHECK_FOR_INTERRUPTS();
       if (!parts)
          ereport(ERROR, (errcode(ERRCODE_DATA_CORRUPTED),
                          errmsg("the parts pattern of postal_code format %d is invalid: %s", fmt, err)));
-      if (npcached == CACHE_SLOTS) { MemoryContextReset(langctx); ncached = 0; npcached = 0; parts = pc_parts_compile(regex, ctx_alloc, err, sizeof err); }
       pcache[npcached].iso2[0] = key0;
       pcache[npcached].iso2[1] = key1;
       pcache[npcached].fmt = fmt;

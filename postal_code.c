@@ -31,6 +31,7 @@
 #include "postal_code.h"
 #include "postal_code_fmt.h"
 #include <mb/pg_wchar.h>
+#include <miscadmin.h>    // CHECK_FOR_INTERRUPTS()
 
 #include "postal_code_country.h"
 #include "postal_code_lang.h"
@@ -1007,6 +1008,7 @@ static pc_pattern *compile_spec (const char *spec, char *regex, size_t regexlen)
                       errmsg (_("invalid postal code pattern \"%s\": %s"), spec, err),
                       errhint(_("a template (N digit, A letter, X either, [ ] optional: \"NNNNN[-NNNN]\") or a regular expression between slashes (\"/\\d{5}(-\\d{4})?/\")"))));
    pc_pattern *p = pc_pattern_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!p)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
                       errmsg (_("invalid postal code pattern \"%s\": %s"), spec, err)));
@@ -1190,6 +1192,7 @@ Datum postal_code_pattern_part_names (PG_FUNCTION_ARGS) {
    char *regex = text_to_cstring(PG_GETARG_TEXT_PP(0));
    char err[200];
    pc_parts *parts = pc_parts_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!parts)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", regex, err)));
    int n = pc_parts_count(parts);
@@ -1207,10 +1210,14 @@ Datum postal_code_same_codes (PG_FUNCTION_ARGS) {
    char *rb = text_to_cstring(PG_GETARG_TEXT_PP(1));
    char err[200];
    pc_pattern *a = pc_pattern_compile(ra, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!a) ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", ra, err)));
    pc_pattern *b = pc_pattern_compile(rb, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!b) ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", rb, err)));
-   PG_RETURN_BOOL(pc_pattern_same_codes(a, b));
+   bool same = pc_pattern_same_codes(a, b);
+   CHECK_FOR_INTERRUPTS();
+   PG_RETURN_BOOL(same);
 }
 
 // Run when a pattern with named parts is defined. An error if some code could be split into its parts in
@@ -1221,13 +1228,16 @@ Datum postal_code_parts_check (PG_FUNCTION_ARGS) {
    char *regex = text_to_cstring(PG_GETARG_TEXT_PP(0));
    char err[200], msg[300];
    pc_parts *parts = pc_parts_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!parts)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", regex, err)));
    if (pc_parts_count(parts) == 0) PG_RETURN_NULL();
    pc_pattern *pat = pc_pattern_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!pat)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", regex, err)));
    int verdict = pc_parts_check(parts, pat, msg, sizeof msg);
+   CHECK_FOR_INTERRUPTS();
    if (verdict == PC_CHECK_UNAMBIGUOUS) PG_RETURN_NULL();
    if (verdict == PC_CHECK_PARTIAL)
       PG_RETURN_TEXT_P(cstring_to_text(psprintf("the named parts could only be checked for ambiguity in part: %s", msg)));

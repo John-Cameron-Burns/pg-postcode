@@ -131,6 +131,8 @@ static uint64_t scan (const char *label, const char *re, bool expect_unambiguous
    return ambiguous;
 }
 
+static bool always (void) { return true; }
+
 static void refused (const char *re, const char *needle) {
    char err[300] = "";
    pc_parts *p = pc_parts_compile(re, xalloc, err, sizeof err);
@@ -399,6 +401,20 @@ int main (void) {
       CHECK(pc_parts_compile("(?<a>\\d)?\\d", xalloc, err, sizeof err) != NULL);
       CHECK(pc_parts_compile("(?<a>\\d{2})|(?<b>\\d{3})", xalloc, err, sizeof err) != NULL);
       CHECK(pc_parts_compile("\\d{2,3}(?<a>\\d)", xalloc, err, sizeof err) != NULL);
+   }
+
+   {  // work that would take minutes or days is limited, and stops when told to
+      char err[200], msg[200];
+      refused("(){40}{40}{40}{40}{40}{40}{40}A", "too large");
+      const char *re = "(?<a>Z)(A?|B?){39}";
+      pc_parts *p = pc_parts_compile(re, xalloc, err, sizeof err);
+      pc_pattern *q = pc_pattern_compile(re, xalloc, err, sizeof err);
+      CHECK(p && q);
+      CHECK(pc_parts_check_static(p, msg, sizeof msg) == -1);
+      pc_pattern_set_stop(always);
+      CHECK(pc_pattern_compile(re, xalloc, err, sizeof err) == NULL && strstr(err, "interrupted"));
+      CHECK(pc_parts_check(p, q, msg, sizeof msg) == PC_CHECK_PARTIAL && strstr(msg, "checked 0 of"));
+      pc_pattern_set_stop(NULL);
    }
 
    printf("\nstrip_names leaves everything else alone\n");
