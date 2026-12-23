@@ -245,7 +245,18 @@ static bool fmt_parse_one (const fmt_impl *f, const char *text, uint64_t *payloa
    if (f->enc) return f->enc->parse(text, false, payload) && f->enc->valid(*payload);
    return pc_pattern_parse(f->pat, text, payload);
 }
+// "M1 2" is ambiguous: a postcode in M1 cut short, or the district M12 with a stray space. So where a UK code ends in
+// a digit standing apart from another digit, the separator is not dropped to make a longer district of the two.
+static bool uk_cut_short (const char *text) {
+   size_t n = strlen(text);
+   if (n < 3 || text[n - 1] < '0' || text[n - 1] > '9') return false;
+   size_t k = n - 1;
+   while (k > 0 && strchr(" -.", text[k - 1])) k--;
+   return k < n - 1 && k > 0 && text[k - 1] >= '0' && text[k - 1] <= '9';
+}
+
 static bool fmt_parse_valid (const fmt_impl *f, const char iso2[2], const char *text, uint64_t *payload) {
+   if (f->enc == &pc_gb_encoder && uk_cut_short(text)) return false;
    const char *forms[MAX_FORMS];
    int n = variant_forms(text, iso2, forms);
    for (int i = 0; i < n; i++)

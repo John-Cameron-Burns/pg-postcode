@@ -24,6 +24,9 @@ Also changed:
 * **The UK `postcode` type accepts a full postcode with its spaces in the wrong place**, as `postal_code` already did: `M123 AA` is
   `M12 3AA` and `SW1A1 AA` is `SW1A 1AA`. These were errors before (and `postcode_validate()` said false). Text that was accepted
   before means what it did, and fragments for `%` are read as before unless they are a full postcode.
+* **`postal_code` refuses a UK code cut short after the sector**, such as `GB-M1 2`. It was stored as the district `GB-M12`, but could as
+  well be the start of a postcode in M1. `GB-M12` and `GB-M 12` are still that district, and as a fragment for `%` or `postal_prefix()`
+  `GB-M1 2` is still the sector. Values already stored are not changed, so districts read this way before will still be there.
 
 ## 2.1.1
 

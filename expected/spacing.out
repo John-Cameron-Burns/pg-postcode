@@ -37,7 +37,7 @@ ORDER BY n;
  M 2AA    | invalid  | invalid
  1 2AA    | invalid  | invalid
  M12 A    | invalid  | invalid
- M1 2     | invalid  | GB-M12
+ M1 2     | invalid  | invalid
  M12      | invalid  | GB-M12
  M1-2AA   | invalid  | GB-M1 2AA
  M12 AAA  | invalid  | invalid
@@ -50,6 +50,36 @@ SELECT pg_temp.uk(' M1 2AA') AS before, pg_temp.uk('M1 2AA ') AS after, pg_temp.
  invalid | invalid | invalid     | GB-M1 2AA
 (1 row)
 
+-- Cut short after the sector, a code could be in M1 or be the district M12, so postal_code refuses it, however the two
+-- digits are kept apart. A space anywhere else in an outcode leaves one reading.
+SELECT t AS typed, pg_temp.gb(t) AS postal_code
+FROM unnest(ARRAY['M1 2', 'm1  2', 'M1-2', 'M1.2', 'M 1 2', 'GB M1 2', 'LS1 9', 'LS24 9', 'SW1A 1', 'M12', 'M 12', 'SW 1A', 'SW1 A'])
+     WITH ORDINALITY u(t, n) ORDER BY n;
+  typed  | postal_code 
+---------+-------------
+ M1 2    | invalid
+ m1  2   | invalid
+ M1-2    | invalid
+ M1.2    | invalid
+ M 1 2   | invalid
+ GB M1 2 | invalid
+ LS1 9   | invalid
+ LS24 9  | invalid
+ SW1A 1  | invalid
+ M12     | GB-M12
+ M 12    | GB-M12
+ SW 1A   | GB-SW1A
+ SW1 A   | GB-SW1A
+(13 rows)
+
+SELECT is_valid_postal_code('GB-M1 2') AS valid, to_postal_code('GB-M1 2') AS lenient, is_valid_postal_code('IM-IM1 2') AS isle_of_man;
+ valid | lenient | isle_of_man 
+-------+---------+-------------
+ f     |         | f
+(1 row)
+
+SELECT postal_code('M1 2', 'GB');
+ERROR:  cannot parse "M1 2" as a GB postal code
 -- a space at every place in every shape of postcode
 CREATE TEMP TABLE spellings AS
 SELECT oc || ' ' || ic AS code, overlay(oc || ic PLACING ' ' FROM p FOR 0) AS typed

@@ -344,7 +344,9 @@ parses wins:
   so `IM1 1AA` is unaffected and `IM1 SPT` is still rejected;
 * spaces and hyphens swapped -- `1050 010` for `1050-010`, `L 1820` for `L-1820`;
 * spaces dropped -- `06 830`, `19 801`, `K1A0B1` -- or dots, as in the Brazilian
-  `06.026-170`.
+  `06.026-170`. Not in a UK code that ends in a digit standing apart from another
+  digit: `GB-M1 2` is refused, because it could be a postcode in M1 cut short or the
+  district M12.
 
 Beyond that, a Brazilian CEP and a US ZIP+4 may be written without their hyphen
 (`01139020`, `902101234`), which is how they usually are.

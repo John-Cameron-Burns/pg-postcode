@@ -18,6 +18,14 @@ ORDER BY n;
 -- spaces around it are a different matter: postal_code trims them, postcode has always refused them
 SELECT pg_temp.uk(' M1 2AA') AS before, pg_temp.uk('M1 2AA ') AS after, pg_temp.uk('M12 AA ') AS both_faults, pg_temp.gb('M12 AA ') AS postal_code;
 
+-- Cut short after the sector, a code could be in M1 or be the district M12, so postal_code refuses it, however the two
+-- digits are kept apart. A space anywhere else in an outcode leaves one reading.
+SELECT t AS typed, pg_temp.gb(t) AS postal_code
+FROM unnest(ARRAY['M1 2', 'm1  2', 'M1-2', 'M1.2', 'M 1 2', 'GB M1 2', 'LS1 9', 'LS24 9', 'SW1A 1', 'M12', 'M 12', 'SW 1A', 'SW1 A'])
+     WITH ORDINALITY u(t, n) ORDER BY n;
+SELECT is_valid_postal_code('GB-M1 2') AS valid, to_postal_code('GB-M1 2') AS lenient, is_valid_postal_code('IM-IM1 2') AS isle_of_man;
+SELECT postal_code('M1 2', 'GB');
+
 -- a space at every place in every shape of postcode
 CREATE TEMP TABLE spellings AS
 SELECT oc || ' ' || ic AS code, overlay(oc || ic PLACING ' ' FROM p FOR 0) AS typed
