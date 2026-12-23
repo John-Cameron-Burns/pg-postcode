@@ -1,5 +1,16 @@
 # Changes
 
+## Unreleased
+
+Fixes in the C code only: there is nothing to `ALTER EXTENSION`, and nothing stored changes.
+
+* **A very deep or very long pattern could crash the server**, for any user able to call `postal_code_pattern_check()` and the other
+  functions that take a pattern. Optional parts in a template may now be nested at most 30 deep, as groups in a regular expression
+  already were, and every function that takes a pattern refuses one longer than 4095 characters. No pattern that could be stored before
+  is refused now.
+* **`%` and `postal_prefix()` with a constant fragment ignored the usual tidying of input**, so `pc % 'US-90210 '` (a trailing space)
+  left out the ZIP+4 codes that the same text in a column matched. Both now give the column's answer.
+
 ## 2.1.1
 
 The extension is unchanged from 2.1.0 (the same `postcode--2.1.0.sql`, nothing to upgrade). This release corrects the credits and the

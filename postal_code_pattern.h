@@ -42,6 +42,9 @@
 // (test_postal_code_pattern.c).
 
 #define PC_PAT_MAX_LEN     40        // longest code, in characters
+#define PC_PAT_MAX_PATTERN 4095      // longest pattern, in characters: every function that parses one refuses more. The
+                                     // syntax tree can be as deep as the pattern is long, and is walked recursively
+#define PC_PAT_MAX_NEST    30        // deepest nesting of ( ) groups, or of [ ] in a template
 #define PC_PAT_MAX_STATES  2048      // states in the compiled automaton
 #define PC_PAT_FIRST       0x20      // the characters a code may contain: 0x20 .. 0x7E
 #define PC_PAT_NCHAR       95

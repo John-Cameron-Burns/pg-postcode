@@ -637,6 +637,8 @@ back, and letters are accepted in either case.
 * **It must fit in 48 bits**: at most 2^48 (about 2.8 x 10^14) codes and 40 characters,
   and `add_country_template()` says so if it doesn't. `postal_code_pattern_check()` returns
   the regular expression a pattern means, and says what is wrong with one that is invalid.
+  The pattern itself may be at most 4095 characters long, with groups or optional parts
+  nested at most 30 deep (the longest built-in one is 91 characters).
 * **A pattern is permanent.** Each pattern is a *language* of its country
   (`postal_code_languages`: country, version 1 to 51), and a stored value carries its
   version as its format, so it is always read the way it was written -- exactly as the

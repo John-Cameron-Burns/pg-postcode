@@ -26,6 +26,10 @@ static bool fail (char *err, size_t errlen, const char *fmt, ...) {
    return false;
 }
 
+static bool too_long (char *err, size_t errlen) {
+   return fail(err, errlen, "a pattern may be at most %d characters long", PC_PAT_MAX_PATTERN);
+}
+
 // ---- templates -> regular expressions ------------------------------------------------------------------
 //   N  \d     A  [A-Z]     X  [0-9A-Z]     ' ' and '-' themselves     [ ... ]  ( ... )?   (nesting allowed)
 
@@ -34,6 +38,7 @@ static bool fail (char *err, size_t errlen, const char *fmt, ...) {
 typedef struct { char t[MAXRE]; int rep; } tok;
 
 static bool tr_seq (const char **pp, char *out, size_t cap, int depth, char *err, size_t errlen) {
+   if (depth > PC_PAT_MAX_NEST) return fail(err, errlen, "optional parts are nested too deeply");
    tok *toks = malloc(sizeof(tok) * 64);
    int nt = 0;
    if (!toks) return fail(err, errlen, "out of memory");
@@ -93,6 +98,7 @@ static bool tr_seq (const char **pp, char *out, size_t cap, int depth, char *err
 bool pc_pattern_resolve (const char *spec, char *regex, size_t regexlen, char *err, size_t errlen) {
    if (!spec || !*spec) return fail(err, errlen, "a pattern cannot be empty");
    size_t n = strlen(spec);
+   if (n > PC_PAT_MAX_PATTERN + 2) return too_long(err, errlen);        // + 2: the slashes
 
    if (spec[0] == '/') {
       if (n < 3 || spec[n - 1] != '/' || (n >= 2 && spec[n - 2] == '\\' && (n < 3 || spec[n - 3] != '\\')))
@@ -373,7 +379,7 @@ static int parse_cat (parser *ps, int depth) {
 }
 
 static int parse_alt (parser *ps, int depth) {
-   if (depth > 30) return perr(ps, "groups are nested too deeply");
+   if (depth > PC_PAT_MAX_NEST) return perr(ps, "groups are nested too deeply");
    int left = parse_cat(ps, depth);
    if (left < 0) return -1;
    while (peek(ps) == '|') {
@@ -508,6 +514,7 @@ static bool count_states (int s, int ns, const int16_t *next, const uint8_t *acc
 }
 
 pc_pattern *pc_pattern_compile (const char *regex, pc_alloc_fn alloc, char *err, size_t errlen) {
+   if (strlen(regex) > PC_PAT_MAX_PATTERN) { too_long(err, errlen); return NULL; }
    parser ps;
    memset(&ps, 0, sizeof ps);
    ps.s = regex; ps.err = err; ps.errlen = errlen;
@@ -768,6 +775,7 @@ struct pc_parts {
 };
 
 pc_parts *pc_parts_compile (const char *regex, pc_alloc_fn alloc, char *err, size_t errlen) {
+   if (strlen(regex) > PC_PAT_MAX_PATTERN) { too_long(err, errlen); return NULL; }
    parser ps;
    memset(&ps, 0, sizeof ps);
    ps.s = regex; ps.err = err; ps.errlen = errlen;

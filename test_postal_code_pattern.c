@@ -324,6 +324,25 @@ int main (void) {
    expect_error("CCNNNN", "no longer needed");
    expect_error("N?N", "template is made of");
 
+   // ---- too deep or too long is an error, not a stack overflow
+   {
+      enum { BIG = 1000000 };
+      char *big = malloc(BIG + 1), err[200];
+      memset(big, '[', BIG); big[BIG] = '\0';
+      expect_error(big, "at most 4095");
+      big[4000] = '\0';
+      expect_error(big, "nested too deeply");
+      memset(big, '?', BIG); big[0] = 'A';
+      CHECK(pc_pattern_compile(big, xalloc, err, sizeof err) == NULL && strstr(err, "at most 4095"));
+      for (int i = 0; i < BIG; i++) big[i] = i % 2 ? '|' : 'A';
+      big[BIG - 1] = '\0';
+      CHECK(pc_pattern_compile(big, xalloc, err, sizeof err) == NULL && strstr(err, "at most 4095"));
+      memset(big, '?', PC_PAT_MAX_PATTERN); big[0] = 'A'; big[PC_PAT_MAX_PATTERN - 1] = 'B'; big[PC_PAT_MAX_PATTERN] = '\0';
+      pc_pattern *p = pc_pattern_compile(big, xalloc, err, sizeof err);      // the longest allowed: B or AB
+      CHECK(p != NULL && p->total == 2);
+      free(big);
+   }
+
    // ---- brute force over real shapes
    static const pat pats[] = {
       { "ZIP+4",            "NNNNN[-NNNN]" },

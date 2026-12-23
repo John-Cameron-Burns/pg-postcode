@@ -884,7 +884,8 @@ static bool plan_fragment (SupportRequestSimplify *req, Node *fragexpr, Oid func
 
    char iso2[2];
    pc_format fmt;
-   if (! fragment_range_try(TextDatumGetCString(((Const *) fragexpr)->constvalue), iso2, &fmt, lo_pc, hi_pc))
+   // tidy() as the run-time functions do, or a constant would mean something else than the same text in a column
+   if (! fragment_range_try(tidy(TextDatumGetCString(((Const *) fragexpr)->constvalue)), iso2, &fmt, lo_pc, hi_pc))
       return false;
 
    req->root->glob->relationOids = lappend_oid(req->root->glob->relationOids, relid);
@@ -1016,7 +1017,7 @@ PG_FUNCTION_INFO_V1(postal_code_pattern_check);
 
 Datum postal_code_pattern_check (PG_FUNCTION_ARGS) {
    char *spec = text_to_cstring(PG_GETARG_TEXT_PP(0));
-   char regex[4096];
+   char regex[PC_PAT_MAX_PATTERN + 1];
    compile_spec(spec, regex, sizeof regex);
    PG_RETURN_TEXT_P(cstring_to_text(regex));
 }
@@ -1026,7 +1027,7 @@ PG_FUNCTION_INFO_V1(postal_code_pattern_size);
 
 Datum postal_code_pattern_size (PG_FUNCTION_ARGS) {
    char *spec = text_to_cstring(PG_GETARG_TEXT_PP(0));
-   char regex[4096];
+   char regex[PC_PAT_MAX_PATTERN + 1];
    pc_pattern *p = compile_spec(spec, regex, sizeof regex);
    PG_RETURN_INT64((int64) p->total);
 }

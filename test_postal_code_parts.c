@@ -387,6 +387,13 @@ int main (void) {
       for (int i = 0; i < 17; i++) { char t[20]; snprintf(t, sizeof t, "(?<p%d>\\d)", i); strcat(re, t); }
       refused(re, "at most 16");
    }
+   {  // a pattern as long as this once overflowed the stack
+      enum { BIG = 1000000 };
+      char *big = malloc(BIG + 1);
+      memset(big, '?', BIG); big[BIG] = '\0'; memcpy(big, "(?<a>A)", 7);
+      refused(big, "at most 4095");
+      free(big);
+   }
    {  // ? is allowed on a part, and a part inside an alternation, and an unnamed repeat around nothing named
       char err[200];
       CHECK(pc_parts_compile("(?<a>\\d)?\\d", xalloc, err, sizeof err) != NULL);
