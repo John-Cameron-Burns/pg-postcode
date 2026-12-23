@@ -1,4 +1,4 @@
-postcode 2.0.1
+postcode 2.1.2
 ==============
 Two PostgreSQL types for postal codes, both compact, validated and optimised for B-tree
 indexing and prefix (district) matching:
@@ -131,7 +131,9 @@ postcodes too. The interval is always half-open and exclusive at the top
 comparison -- so it being a real postcode (specifically, the real lower
 bound of whatever comes next) is exactly the tiling property that makes
 adjacent fragments' ranges meet with no gap and no overlap, not a loose
-end.
+end. The one bound that is not a real postcode is `range_upper('GX')`: GX is
+the last area in the type's order, so nothing follows it, and the bound is
+shown as `?0 0AA`.
 
 A B-tree index for the encoded type will be approximately 25% smaller than
 an equivalent index on a column of type text. This may give a performance
@@ -614,7 +616,8 @@ letter, `X` either, a space or hyphen, `[ ... ]` around an optional part (they m
 or a *regular expression* written between slashes. A regular expression is a bounded subset
 of POSIX: literals, `\d`, classes (`[A-HJ-NP-Z]`, `[^0]`), `?`, `{n}`, `{n,m}`, groups
 `( )` and `(?: )`, alternation `|`, and `^ $` at the ends. It has no `*`, `+`, `.` or
-lookahead (a pattern must be finite) and is upper case (input is folded). It can say what
+lookahead (a pattern must be finite) and is upper case (input is folded; a class such as `[^0]`
+never includes the lower-case letters, and is stored as `[^a-z0]` to say so). It can say what
 a template cannot: that a letter is never used (`[A-HJ-NP-Z]`), that a part is one of
 several lengths, that a code starts with a fixed prefix, that `0000` is not a code.
 

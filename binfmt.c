@@ -57,7 +57,10 @@ static postcode parse_upper (const char *buf, bool partial) {
 
    if (buf[n] == '\0') {
       // prefer district LS48 over district LS4, sector 8
-      if (tmp) SET_DISTRICT2(res, tmp - 47);
+      if (tmp) {
+         if (GET_DISTRICT1(res) == 1) return 0; // a leading zero, as below
+         SET_DISTRICT2(res, tmp - 47);
+      }
       return partial ? res : 0;
    }
 
@@ -123,11 +126,18 @@ postcode postcode_parse (const char *str, bool partial) {
 // before: a one-digit district is a completely normal, fully-valid
 // postcode, not a missing field.
 bool valid_area      (postcode p) { return GET_AREA(p) >= 1 && GET_AREA(p) <= N_ELEMS(areas); }
-bool valid_district1 (postcode p) { return GET_DISTRICT1(p) >= 1 && GET_DISTRICT1(p) <= 11; }
-bool valid_district2 (postcode p) { return GET_DISTRICT2(p) <= 43 && !(GET_DISTRICT2(p) > 11 && GET_DISTRICT2(p) < 18); }
-bool valid_sector     (postcode p) { return GET_SECTOR(p) >= 1 && GET_SECTOR(p) <= 11; }
-bool valid_walk1      (postcode p) { return GET_WALK1(p) >= 1 && GET_WALK1(p) <= 27; }
-bool valid_walk2      (postcode p) { return GET_WALK2(p) >= 1 && GET_WALK2(p) <= 27; }
+// Digits are held as 1..10, letters as 1..26, and in district2, which can be either, as 1..10 and 18..43.
+bool valid_district1 (postcode p) { return GET_DISTRICT1(p) >= 1 && GET_DISTRICT1(p) <= 10; }
+bool valid_district2 (postcode p) { return GET_DISTRICT2(p) <= 10 || (GET_DISTRICT2(p) >= 18 && GET_DISTRICT2(p) <= 43); }
+bool valid_sector     (postcode p) { return GET_SECTOR(p) >= 1 && GET_SECTOR(p) <= 10; }
+bool valid_walk1      (postcode p) { return GET_WALK1(p) >= 1 && GET_WALK1(p) <= 26; }
+bool valid_walk2      (postcode p) { return GET_WALK2(p) >= 1 && GET_WALK2(p) <= 26; }
+
+// District 0 exists, but not as a leading zero: no 00 to 09.
+bool valid_district   (postcode p) {
+   return valid_district1(p) && valid_district2(p) &&
+          !(GET_DISTRICT1(p) == 1 && GET_DISTRICT2(p) >= 1 && GET_DISTRICT2(p) <= 10);
+}
 
 
 // Never fails: a field that isn't a valid, renderable value (out of
@@ -176,18 +186,43 @@ int postcode_render (postcode p, char buf[9]) {
 
 
 bool postcode_binchk (postcode p) {
-   if (! valid_area(p))      return false;
-   if (! valid_district1(p)) return false;
-   if (! valid_district2(p)) return false;
-
-   // Do not allow district 00
-   if (GET_DISTRICT1(p) == 1 && GET_DISTRICT2(p) == 1) return false;
-
-   if (! valid_sector(p)) return false;
+   if (! valid_area(p))     return false;
+   if (! valid_district(p)) return false;
+   if (! valid_sector(p))   return false;
    if (! valid_walk1(p))  return false;
    if (! valid_walk2(p))  return false;
 
    return true;
+}
+
+
+// The first postcode that sorts at or after p, whose fields may be unset or one past their last value. Fields are put
+// right from the last to the first, so that one that has run past its end carries into the one before it. After the
+// last area there is no postcode: the result is then the first of an area that does not exist, which still sorts
+// after every postcode there is, but fails postcode_binchk().
+postcode postcode_first_from (postcode p) {
+   uint32_t area = GET_AREA(p), d1 = GET_DISTRICT1(p), d2 = GET_DISTRICT2(p),
+            sector = GET_SECTOR(p), w1 = GET_WALK1(p), w2 = GET_WALK2(p);
+   if (!w2)     w2 = 1;
+   if (!w1)     w1 = 1;
+   if (!sector) sector = 1;
+   if (!d1)     d1 = 1;
+
+   if (w2 > 26)     { w1++; w2 = 1; }
+   if (w1 > 26)     { sector++; w1 = w2 = 1; }
+   if (sector > 10) { d2++; sector = w1 = w2 = 1; }
+   if (d2 && d2 < 18 && (d2 > 10 || d1 == 1)) { d2 = 18; sector = w1 = w2 = 1; }   // after 9, or 0 alone, comes A
+   if (d2 > 43)     { d1++; d2 = 0; sector = w1 = w2 = 1; }
+   if (d1 > 10)     { area++; d1 = 1; d2 = 0; sector = w1 = w2 = 1; }
+
+   postcode res = 0;
+   SET_AREA(res, area);
+   SET_DISTRICT1(res, d1);
+   SET_DISTRICT2(res, d2);
+   SET_SECTOR(res, sector);
+   SET_WALK1(res, w1);
+   SET_WALK2(res, w2);
+   return res;
 }
 
 

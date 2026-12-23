@@ -32,9 +32,14 @@ bool postcode_binchk (postcode p);
 __attribute__((warn_unused_result)) bool valid_area      (postcode p);
 __attribute__((warn_unused_result)) bool valid_district1 (postcode p);
 __attribute__((warn_unused_result)) bool valid_district2 (postcode p);
+__attribute__((warn_unused_result)) bool valid_district  (postcode p); // both of the above, and no leading zero
 __attribute__((warn_unused_result)) bool valid_sector    (postcode p);
 __attribute__((warn_unused_result)) bool valid_walk1     (postcode p);
 __attribute__((warn_unused_result)) bool valid_walk2     (postcode p);
+
+// The first postcode that sorts at or after p, which may be incomplete (see binfmt.c)
+__attribute__((warn_unused_result))
+postcode postcode_first_from (postcode p);
 
 __attribute__((nonnull (1)))
 __attribute__((warn_unused_result))

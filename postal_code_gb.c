@@ -63,8 +63,7 @@ static bool gb_d2_letter_ok (unsigned area, unsigned d2) {
 }
 
 static bool gb_fields_ok (postcode p) {
-   if (!valid_area(p) || !valid_district1(p) || !valid_district2(p)) return false;
-   if (GET_DISTRICT1(p) == 1 && GET_DISTRICT2(p) == 1) return false; // district 00
+   if (!valid_area(p) || !valid_district(p)) return false;
    if (!gb_d2_letter_ok(GET_AREA(p), GET_DISTRICT2(p))) return false;
    if (gb_no_inward(p)) return true; // outcode only
    return valid_sector(p) && valid_walk1(p) && valid_walk2(p) &&
@@ -127,7 +126,7 @@ static bool gb_valid (uint64_t payload) {
 // sectors beneath it; a successor within a sector lands on a full code.
 //
 // District order within a district-1 digit is: none, 0-9, A-Z (the order the
-// fields already compare in), and "x00" is not a district. The area list is
+// fields already compare in), and 00 to 09 are not districts. The area list is
 // append-only and not in alphabetical order after the original entries (GX
 // was added after ZE), so the "next area" is the next in ENCODING order --
 // the same order the values themselves compare in, so tiling still holds.
@@ -154,7 +153,7 @@ static bool gb_next_area (gbf *f) {
 
 static bool gb_next_district (gbf *f) {
    unsigned n;
-   if      (f->d2 == 0)  n = (f->d1 == 1) ? 2 : 1;   // no "x00"
+   if      (f->d2 == 0)  n = (f->d1 == 1) ? 18 : 1;  // after 0 comes 0A, not 00
    else if (f->d2 < 10)  n = f->d2 + 1;
    else if (f->d2 == 10) n = 18;                      // after 9 comes A
    else if (f->d2 < 43)  n = f->d2 + 1;
@@ -209,9 +208,7 @@ static bool gb_range (const char *str, uint64_t *lo, uint64_t *hi, bool *unbound
       if (!GET_SECTOR(b) || GET_WALK1(b)) return false;
       SET_WALK1(b, first_letter);
    }
-   if (GET_DISTRICT1(b) &&
-       (!valid_district1(b) || !valid_district2(b) ||
-        (GET_DISTRICT1(b) == 1 && GET_DISTRICT2(b) == 1))) return false;
+   if (GET_DISTRICT1(b) && !valid_district(b)) return false;
    if (GET_SECTOR(b) && !valid_sector(b)) return false;
    // a unit may be only its first letter ("M14 6Q", a prefix of "M14 6QA"): walk2 unset
    if (GET_WALK1(b) && !(valid_walk1(b) && gb_unit_ok(GET_WALK1(b)))) return false;

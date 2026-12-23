@@ -100,18 +100,64 @@ static bool tr_seq (const char **pp, char *out, size_t cap, int depth, char *err
    return ok;
 }
 
+// Whether s[i] is escaped, by an odd number of backslashes before it.
+static bool escaped (const char *s, int i) {
+   int n = 0;
+   while (i > n && s[i - n - 1] == '\\') n++;
+   return n % 2 == 1;
+}
+
+// A negated class would take in the lower-case letters, which no code has, so new patterns say that it does not:
+// [^A] becomes [^a-zA]. That is done here, to the text that is stored, and not in what [^A] means to the compiler,
+// because a pattern stored before 2.1.2 numbers its codes with those letters counted. A range that takes them in,
+// such as [!-~], is refused. Anything else that is wrong is left for the compiler to report.
+static bool leave_out_lower (const char *in, size_t n, char *regex, size_t regexlen, char *err, size_t errlen) {
+   char out[2 * PC_PAT_MAX_PATTERN + 8];                        // the shortest negated class, [^A], grows from 4 to 7
+   size_t o = 0;
+   for (size_t i = 0; i < n; i++) {
+      out[o++] = in[i];
+      if (in[i] == '\\' && i + 1 < n) { out[o++] = in[++i]; continue; }
+      if (in[i] != '[') continue;
+
+      bool negated = i + 1 < n && in[i + 1] == '^';
+      if (negated) {
+         out[o++] = in[++i];
+         if (i + 1 < n && in[i + 1] != ']' && !(n - i > 3 && memcmp(in + i + 1, "a-z", 3) == 0)) {
+            memcpy(out + o, "a-z", 3);
+            o += 3;
+         }
+      }
+      while (i + 1 < n && in[i + 1] != ']') {                   // a character, an escape or a range at a time
+         int end[2] = { 0, 0 };
+         for (int k = 0; k < 2 && i + 1 < n; k++) {
+            bool esc = in[i + 1] == '\\' && i + 2 < n;
+            if (esc) out[o++] = in[++i];
+            out[o++] = in[++i];
+            end[k] = (unsigned char) in[i];
+            if (k == 0) {
+               if ((esc && in[i] == 'd') || i + 2 >= n || in[i + 1] != '-' || in[i + 2] == ']') break;
+               out[o++] = in[++i];                              // the hyphen of a range
+            }
+         }
+         if (!negated && end[0] < 'a' && end[1] > 'z')
+            return fail(err, errlen, "the range %c-%c takes in the lower-case letters, which are never used: write it as two", end[0], end[1]);
+      }
+   }
+   if (o >= regexlen) return too_long(err, errlen);
+   memcpy(regex, out, o);
+   regex[o] = '\0';
+   return true;
+}
+
 bool pc_pattern_resolve (const char *spec, char *regex, size_t regexlen, char *err, size_t errlen) {
    if (!spec || !*spec) return fail(err, errlen, "a pattern cannot be empty");
    size_t n = strlen(spec);
    if (n > PC_PAT_MAX_PATTERN + 2) return too_long(err, errlen);        // + 2: the slashes
 
    if (spec[0] == '/') {
-      if (n < 3 || spec[n - 1] != '/' || (n >= 2 && spec[n - 2] == '\\' && (n < 3 || spec[n - 3] != '\\')))
+      if (n < 3 || spec[n - 1] != '/' || escaped(spec, (int) n - 1))
          return fail(err, errlen, "a regular expression is written between slashes: /\\d{5}/");
-      if (n - 2 >= regexlen) return fail(err, errlen, "pattern is too long");
-      memcpy(regex, spec + 1, n - 2);
-      regex[n - 2] = '\0';
-      return true;
+      return leave_out_lower(spec + 1, n - 2, regex, regexlen, err, errlen);
    }
 
    if (spec[0] == 'C' && spec[1] == 'C')
@@ -195,6 +241,12 @@ static int parse_class (parser *ps) {                          // after '['
    bool negate = false;
    if (peek(ps) == '^') { negate = true; ps->pos++; }
    bool any = false;
+   // the only way lower case can be written: leaving all of it out (see leave_out_lower())
+   if (negate && ps->end - ps->pos >= 3 && memcmp(ps->s + ps->pos, "a-z", 3) == 0) {
+      for (int c = 'a'; c <= 'z'; c++) set_add(&s, c - PC_PAT_FIRST);
+      ps->pos += 3;
+      any = true;
+   }
 
    while (peek(ps) != ']') {
       if (peek(ps) < 0) return perr(ps, "missing \"]\"");
@@ -528,7 +580,7 @@ pc_pattern *pc_pattern_compile (const char *regex, pc_alloc_fn alloc, char *err,
    ps.end = (int) strlen(regex);
    if (ps.end == 0) { fail(err, errlen, "a pattern cannot be empty"); return NULL; }
    if (regex[0] == '^') ps.pos = 1;
-   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && (ps.end < 2 || regex[ps.end - 2] != '\\')) ps.end--;
+   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && !escaped(regex, ps.end - 1)) ps.end--;
 
    pc_pattern *result = NULL;
    nfa f;
@@ -828,7 +880,7 @@ pc_parts *pc_parts_compile (const char *regex, pc_alloc_fn alloc, char *err, siz
    ps.end = (int) strlen(regex);
    if (ps.end == 0) { fail(err, errlen, "a pattern cannot be empty"); return NULL; }
    if (regex[0] == '^') ps.pos = 1;
-   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && (ps.end < 2 || regex[ps.end - 2] != '\\')) ps.end--;
+   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && !escaped(regex, ps.end - 1)) ps.end--;
 
    pc_parts *result = NULL;
    nfa f;

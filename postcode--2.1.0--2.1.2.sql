@@ -88,6 +88,118 @@ CREATE OR REPLACE FUNCTION prefix_of(postal_code, text)
       SELECT postal_prefix(left($1::text, 3 + postal_code_part_end($1, $2)));
    END;
 
+-- ---- changing the formats without the search_path -----------------------------------------------------------
+-- These too found the extension's tables and functions by bare name. Their search_path is now the extension's
+-- schema, found as they start so that it follows the extension when it is moved; the SET clause is what limits the
+-- change to the call.
+CREATE OR REPLACE FUNCTION add_country_format(cc text, format_name text)
+   RETURNS void
+   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+   norm_cc text := upper(cc);
+BEGIN
+   PERFORM set_config('search_path', (SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                                      WHERE e.extname = 'postcode') || ', pg_temp', true);
+   IF norm_cc !~ '^[A-Z]{2}$' THEN
+      RAISE EXCEPTION 'country code must be exactly two letters, got %', cc;
+   END IF;
+   IF NOT EXISTS (SELECT 1 FROM postal_code_formats WHERE name = format_name) THEN
+      RAISE EXCEPTION 'unknown postal_code format %, must be one of: % (or use add_country_template() to define a new one)',
+         format_name, (SELECT string_agg(name, ', ' ORDER BY name COLLATE "C") FROM postal_code_formats);
+   END IF;
+   IF format_name = 'pattern' AND NOT EXISTS (SELECT 1 FROM postal_code_languages WHERE iso2 = norm_cc) THEN
+      RAISE EXCEPTION 'country % has no pattern yet: define one with add_country_template(%, ''...'')', norm_cc, quote_literal(norm_cc);
+   END IF;
+   INSERT INTO postal_code_user_countries (iso2, format_name)
+   VALUES (norm_cc, format_name)
+   ON CONFLICT (iso2) DO UPDATE SET format_name = EXCLUDED.format_name, assigned_at = now();
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION remove_country_format(cc text)
+   RETURNS void
+   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+   norm_cc text := upper(cc);
+BEGIN
+   PERFORM set_config('search_path', (SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                                      WHERE e.extname = 'postcode') || ', pg_temp', true);
+   IF EXISTS (SELECT 1 FROM postal_code_builtin_countries WHERE iso2 = norm_cc) THEN
+      -- a shipped assignment can't be deleted, only overridden: leave a tombstone
+      INSERT INTO postal_code_user_countries (iso2, format_name) VALUES (norm_cc, NULL)
+      ON CONFLICT (iso2) DO UPDATE SET format_name = NULL, assigned_at = now();
+   ELSE
+      DELETE FROM postal_code_user_countries WHERE iso2 = norm_cc;
+   END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION postal_code_languages_are_permanent()
+   RETURNS trigger
+   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+   PERFORM set_config('search_path', (SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                                      WHERE e.extname = 'postcode') || ', pg_temp', true);
+   IF TG_OP = 'UPDATE'
+      AND NEW.iso2 = OLD.iso2 AND NEW.version = OLD.version AND NEW.builtin = OLD.builtin
+      AND NEW.created_at = OLD.created_at
+      AND NEW.pattern <> OLD.pattern
+      AND postal_code_same_codes(NEW.pattern, OLD.pattern) THEN
+      RETURN NEW;
+   END IF;
+   RAISE EXCEPTION 'postal_code_languages rows are permanent: stored postal_code values are decoded with them'
+      USING HINT = 'to change a country''s rules, add a new language with add_country_template(); a pattern can only be rewritten in place to one that denotes exactly the same codes, as when naming its parts';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION add_country_template(cc text, spec text)
+   RETURNS void
+   LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+   norm_cc text := upper(cc);
+   re      text;
+   cur     record;
+   v       smallint;
+   note    text;
+BEGIN
+   PERFORM set_config('search_path', (SELECT quote_ident(n.nspname) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
+                                      WHERE e.extname = 'postcode') || ', pg_temp', true);
+   IF norm_cc !~ '^[A-Z]{2}$' THEN
+      RAISE EXCEPTION 'country code must be exactly two letters, got %', cc;
+   END IF;
+   re := postal_code_pattern_check(spec);
+   note := postal_code_parts_check(re);          -- an error if some code could be split into its parts two ways
+   IF note IS NOT NULL THEN
+      RAISE NOTICE '%', note;
+   END IF;
+
+   -- one writer at a time, so two sessions cannot be given the same version
+   LOCK TABLE postal_code_languages IN SHARE ROW EXCLUSIVE MODE;
+
+   SELECT l.version, l.source, l.pattern, l.builtin INTO cur FROM postal_code_languages l WHERE l.iso2 = norm_cc ORDER BY l.version DESC LIMIT 1;
+   IF cur.version IS NOT NULL AND postal_code_same_codes(cur.pattern, re) THEN
+      -- the same codes, however written or named: never a new version (which would make different values)
+      IF cur.pattern <> re AND cur.source <> spec THEN      -- (the very spec it was made from: nothing to say, as in 2.0.x)
+         IF cur.builtin THEN
+            -- a built-in language comes back with the extension, so it is never edited
+            RAISE NOTICE 'the built-in language of % already denotes these codes and is kept as it is, with its own part names', norm_cc;
+         ELSE
+            UPDATE postal_code_languages SET source = spec, pattern = re WHERE iso2 = norm_cc AND version = cur.version;
+         END IF;
+      END IF;
+   ELSE
+      -- a different set of codes: the country's next language
+      v := coalesce(cur.version, 0) + 1;
+      IF v > 51 THEN
+         RAISE EXCEPTION 'country % already has 51 postal_code languages, the most there is room for', norm_cc;
+      END IF;
+      INSERT INTO postal_code_languages (iso2, version, source, pattern) VALUES (norm_cc, v, spec, re);
+   END IF;
+
+   PERFORM add_country_format(norm_cc, 'pattern');
+END;
+$$;
+
 -- ---- parallel queries -------------------------------------------------------------------------------------
 -- Everything but the functions that change the formats, triggers, and planner support functions. (A query that uses
 -- one function not marked safe is never run in parallel.)

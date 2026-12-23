@@ -2,6 +2,7 @@
 #define POSTCODE_H__
 
 #include <stdbool.h>
+#include <stdint.h>
 #include "areas.h"
 
 // Up to PG13, postgres.h transitively defined the uppercase TRUE/FALSE
@@ -27,9 +28,10 @@
 
 #define N_ELEMS(arr) (sizeof(arr) / sizeof(arr[0]))
 
-#define GET_BITS(var,pos,len)     ((var) >> (pos) & ((1<<(len))-1))
-#define CLR_BITS(var,pos,len)     ((var) &= ~(((1<<(len))-1)<<pos))
-#define SET_BITS(var,pos,len,set) ((var) = ((var) &~ (((1<<(len))-1)<<pos)) | ((set)<<(pos)))
+// unsigned throughout: shifting a signed int into its top bit is undefined
+#define GET_BITS(var,pos,len)     ((var) >> (pos) & ((1u<<(len))-1))
+#define CLR_BITS(var,pos,len)     ((var) &= ~(((1u<<(len))-1)<<(pos)))
+#define SET_BITS(var,pos,len,set) ((var) = ((var) &~ (((1u<<(len))-1)<<(pos))) | ((uint32_t) (set)<<(pos)))
 
 #define GET_WALK2(p)       GET_BITS(p,  0, 5)
 #define GET_WALK1(p)       GET_BITS(p,  5, 5)

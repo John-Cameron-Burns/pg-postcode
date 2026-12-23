@@ -25,6 +25,21 @@
   not on the `search_path`, as it is not during `pg_restore`, so a table with one in a `CHECK` came back empty (with an error).
 * **Text that could be two codes was read as one of them.** With a pattern that has both `A1-2` and `A-12`, `A12` was taken as `A-12`.
   It is refused now, as input and as a fragment. No built-in pattern has such codes.
+* **Binary input accepted UK codes that do not exist**, such as `AB1 :AA`, which could then not be loaded back as text, and `postal_code`
+  accepted countries that are not two letters. Both are errors now. `range_upper()` could return such a code too
+  (`range_upper('SW1A 1ZZ')` was `SW1A 1Z[`): it is now always the next real postcode, here `SW1A 2AA`. Only after the last area, GX, is
+  there none: that bound prints as `?0 0AA`, where it was an error to print it, or to `EXPLAIN` a query with `% 'GX'`. If a table holds
+  such a code from before, it is still shown, with a `?` for what is wrong.
+* **A class such as `[^A]` in a pattern included the lower-case letters**, making codes that could not be read back. In a new pattern it
+  no longer does, and is stored as `[^a-zA]`; a range that takes them in, such as `[!-~]`, is refused. Patterns already stored keep their
+  meaning, because the values stored with them depend on it. To correct one, give its pattern to `add_country_template()` again: values
+  entered from then on use the new one. No built-in pattern has such a class.
+* **`%` evaluated its left-hand side twice** with a constant fragment, which matters if that is a volatile function.
+* **`%` did not use an index** if the extension's schema was not on the `search_path`.
+* **Moving the extension to another schema, or renaming its schema, broke sessions that had used `postal_code`** until they reconnected.
+* `add_country_template()`, `add_country_format()` and `remove_country_format()` work without the extension's schema on the `search_path`.
+* Creating or dropping any table, even a temporary one, made a session compile its patterns again. Only the extension's own now do.
+* A pattern that ends in an escaped backslash and then `$` or the closing `/` was refused.
 * Country names in `postal_code_world` ended in a line break.
 
 Also changed:
@@ -35,6 +50,9 @@ Also changed:
 * **`postal_code` refuses a UK code cut short after the sector**, such as `GB-M1 2`. It was stored as the district `GB-M12`, but could as
   well be the start of a postcode in M1. `GB-M12` and `GB-M 12` are still that district, and as a fragment for `%` or `postal_prefix()`
   `GB-M1 2` is still the sector. Values already stored are not changed, so districts read this way before will still be there.
+* **`postal_code` refuses a UK district with a leading zero**, such as `GB-M05`, as it already refused `GB-M05 1AA`. As a fragment it now
+  matches nothing, for `postcode` too. A value stored before is still shown, but **a dump that contains one will not load**, so look for them
+  before upgrading: `SELECT ... WHERE pc::text ~ '^(GB|GG|IM|JE)-[A-Z]+0[0-9]$'`.
 
 ## 2.1.1
 

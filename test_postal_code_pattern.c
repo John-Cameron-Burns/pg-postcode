@@ -270,6 +270,37 @@ static void expect_words (const char *spec, const char *words) {          // com
    free(p);
 }
 
+// Negated classes leave out the lower-case letters in a new pattern, but keep their old meaning, and so their old
+// numbering, in one that is already stored. And an escaped backslash does not escape what follows it.
+static void test_classes (void) {
+   char err[200], re[200];
+   const struct { const char *spec, *regex; int size; } ok[] = {
+      { "/[^A]/", "[^a-zA]", 68 },       { "/[^a-zA]/", "[^a-zA]", 68 },     { "/[^-A]/", "[^a-z-A]", 67 },
+      { "/[^--\\/]/", "[^a-z--\\/]", 66 }, { "/[^\\d]/", "[^a-z\\d]", 59 },    { "/[^\\]]/", "[^a-z\\]]", 68 },
+      { "/\\[^{0,1}/", NULL, 0 },          { "/[A-Z]/", "[A-Z]", 26 },        { "/[!-`{-~]/", "[!-`{-~]", 68 },
+      { "/[A^]/", "[A^]", 2 },            { "/A\\\\/", "A\\\\", 1 },          { "/A\\\\$/", "A\\\\$", 1 },
+      { "/[^]/", NULL, 0 },               { "/[^a]/", NULL, 0 },             { "/[^A/", NULL, 0 },
+      { "/[!-~]/", NULL, 0 },             { "/[\\!-\\~]/", NULL, 0 },         { "/[a-z]/", NULL, 0 },
+      { "/A\\/", NULL, 0 },               { "/A\\\\\\/", NULL, 0 },
+   };
+   for (size_t i = 0; i < sizeof ok / sizeof *ok; i++) {
+      pc_pattern *p = compile_spec(ok[i].spec, err, sizeof err);
+      CHECK((p != NULL) == (ok[i].regex != NULL));
+      if (p && ok[i].regex) {
+         CHECK(pc_pattern_resolve(ok[i].spec, re, sizeof re, err, sizeof err) && strcmp(re, ok[i].regex) == 0);
+         CHECK((int) p->total == ok[i].size);
+         char b[64];
+         uint64_t back;
+         for (uint64_t r = 0; r < p->total; r++)
+            CHECK(pc_pattern_render(p, r, b) > 0 && pc_pattern_parse(p, b, &back) && back == r);
+      }
+      free(p);
+   }
+   pc_pattern *old = pc_pattern_compile("[^A]", malloc, err, sizeof err);
+   CHECK(old && old->total == 94);
+   free(old);
+}
+
 // Text without its separators, when they could go back in more than one way, is refused rather than guessed at.
 static void test_readings (void) {
    char err[200];
@@ -290,6 +321,7 @@ static void test_readings (void) {
 
 int main (void) {
    test_readings();
+   test_classes();
    // ---- small, hand-checked
    expect_words("/A|B/", "A,B");
    expect_words("/(A|B)C?/", "A,AC,B,BC");

@@ -10,6 +10,7 @@
 #include <utils/builtins.h>
 #include <libpq/pqformat.h>
 #include <access/htup_details.h>
+#include <access/stratnum.h>
 #include <catalog/namespace.h>
 #include <catalog/pg_type.h>
 #include <utils/array.h>
@@ -19,6 +20,7 @@
 #include <nodes/nodeFuncs.h>
 #include <nodes/pathnodes.h>
 #include <nodes/supportnodes.h>
+#include <optimizer/optimizer.h>  // contain_volatile_functions()
 #include <utils/inval.h>
 #include <utils/lsyscache.h>
 #include <utils/rangetypes.h>
@@ -504,13 +506,13 @@ Datum postal_code_recv (PG_FUNCTION_ARGS) {
 
    pc_format fmt = (pc_format) GET_FORMAT(pc);
    uint16_t country = (uint16_t) GET_COUNTRY(pc);
-   bool end_bound = fmt == PC_FMT_END && GET_PAYLOAD(pc) == 0 &&
-                    (country >> PC_LETTER_BITS) < 26 && (country & ((1 << PC_LETTER_BITS) - 1)) < 26;
+   bool letters = (country >> PC_LETTER_BITS) < 26 && (country & ((1 << PC_LETTER_BITS) - 1)) < 26;
+   bool end_bound = fmt == PC_FMT_END && GET_PAYLOAD(pc) == 0;
    char iso2[2];
    pc_unpack_country(country, iso2);
    fmt_impl f;
-   if (!end_bound &&
-       (!fmt_resolve(fmt, iso2, &f) || ! fmt_valid(&f, GET_PAYLOAD(pc))))
+   if (!letters ||
+       (!end_bound && (!fmt_resolve(fmt, iso2, &f) || ! fmt_valid(&f, GET_PAYLOAD(pc)))))
       ereport(ERROR, (errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
                       errmsg (_("received binary data is invalid for type postal_code")),
                       errhint(_("server binary format version is %s"), STR(EXTVERSION))));
@@ -992,12 +994,15 @@ Datum postal_code_partial_support (PG_FUNCTION_ARGS) {
    Node *colexpr  = (Node *) linitial(fcall->args);
    Node *fragexpr = (Node *) lsecond(fcall->args);
 
+   // the rewrite has the left-hand side twice, so it must not matter how often it is evaluated
+   if (contain_volatile_functions(colexpr)) PG_RETURN_POINTER(NULL);
+
    postal_code lo, hi;
    if (! plan_fragment(req, fragexpr, fcall->funcid, &lo, &hi)) PG_RETURN_POINTER(NULL);
 
    Oid typ = exprType(colexpr);
-   Oid geOid = OpernameGetOprid(list_make1(makeString(">=")), typ, typ);
-   Oid ltOid = OpernameGetOprid(list_make1(makeString("<")),  typ, typ);
+   Oid geOid = pc_btree_operator(typ, BTGreaterEqualStrategyNumber);
+   Oid ltOid = pc_btree_operator(typ, BTLessStrategyNumber);
    if (!OidIsValid(geOid) || !OidIsValid(ltOid)) PG_RETURN_POINTER(NULL);
 
    Const *loConst = makeConst(typ, -1, InvalidOid, sizeof(int64), Int64GetDatum((int64) lo), false, FLOAT8PASSBYVAL);
