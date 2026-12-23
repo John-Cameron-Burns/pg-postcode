@@ -38,7 +38,10 @@ data source such as [Code-Point Open](http://www.ordnancesurvey.co.uk)
 
 The text parser is relatively tolerant of varied formatting and will correct
 for capitalisation and a variable number (or lack of) spaces between the
-outward and inward codes.
+outward and inward codes. A space in the wrong place is corrected too: a full
+postcode always ends in a digit and two letters, so if what comes before them is
+a valid outcode there is only one way to read it (`M12 AA` is `M1 2AA`, `M123 AA`
+is `M12 3AA`).
 
 
 Rendering

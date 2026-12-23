@@ -11,6 +11,12 @@ Fixes in the C code only: there is nothing to `ALTER EXTENSION`, and nothing sto
 * **`%` and `postal_prefix()` with a constant fragment ignored the usual tidying of input**, so `pc % 'US-90210 '` (a trailing space)
   left out the ZIP+4 codes that the same text in a column matched. Both now give the column's answer.
 
+Also changed:
+
+* **The UK `postcode` type accepts a full postcode with its spaces in the wrong place**, as `postal_code` already did: `M123 AA` is
+  `M12 3AA` and `SW1A1 AA` is `SW1A 1AA`. These were errors before (and `postcode_validate()` said false). Text that was accepted
+  before means what it did, and fragments for `%` are read as before unless they are a full postcode.
+
 ## 2.1.1
 
 The extension is unchanged from 2.1.0 (the same `postcode--2.1.0.sql`, nothing to upgrade). This release corrects the credits and the

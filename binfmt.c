@@ -19,17 +19,9 @@ static inline int bcmp_ptr (const void *k, const void *v) {
 const char * postcode_version() { return STR(EXTVERSION); }
 
 
-postcode postcode_parse (const char *str, bool partial) {
+// Parses text already in upper case, with spaces only where they belong.
+static postcode parse_upper (const char *buf, bool partial) {
    postcode res = 0;
-
-   char buf[POSTCODE_PARSE_LIMIT+1];
-   int i = 0;
-   for (const char *s = str; *s; s++) {
-      if (i == POSTCODE_PARSE_LIMIT) return 0; // maximum length to parse
-      if (*s >= 'a' && *s <= 'z') buf[i++] = *s - 32; // tr/[a-z]/[A-Z/
-      else buf[i++] = *s;
-   }
-   buf[i] = '\0';
 
    // match area
    char key[3] = { 0 };
@@ -91,6 +83,32 @@ postcode postcode_parse (const char *str, bool partial) {
    if (buf[n] != '\0') return 0;
 
    return res;
+}
+
+
+// A full postcode always ends in a digit and two letters, so wherever its spaces were typed there is only one way
+// to read it: "M12 AA" is M1 2AA, "M123 AA" is M12 3AA. Text that does not parse as it stands is therefore tried
+// again without its spaces, but only as a full postcode: in a fragment the space carries meaning ("LS1 9" is not
+// "LS19"). Spaces before or after the postcode are still refused, as they always were.
+postcode postcode_parse (const char *str, bool partial) {
+   char buf[POSTCODE_PARSE_LIMIT+1];
+   int i = 0;
+   for (const char *s = str; *s; s++) {
+      if (i == POSTCODE_PARSE_LIMIT) return 0; // maximum length to parse
+      if (*s >= 'a' && *s <= 'z') buf[i++] = *s - 32; // tr/[a-z]/[A-Z/
+      else buf[i++] = *s;
+   }
+   buf[i] = '\0';
+
+   postcode res = parse_upper(buf, partial);
+   if (res) return res;
+   if (i == 0 || buf[0] == ' ' || buf[i-1] == ' ') return 0;
+
+   int n = 0;
+   for (int k = 0; k < i; k++) if (buf[k] != ' ') buf[n++] = buf[k];
+   if (n == i) return 0; // no spaces to blame
+   buf[n] = '\0';
+   return parse_upper(buf, false);
 }
 
 

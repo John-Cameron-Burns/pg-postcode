@@ -241,6 +241,9 @@ int main (void) {
 
    // the payload is exactly the existing postcode type's value
    CHECK(GET_PAYLOAD(gb_full) == (uint64_t) postcode_parse("SW1A 1AA", false));
+   CHECK(postcode_parse("SW1A 1AA", false) == postcode_parse("SW1A1 AA", false));   // a misplaced space
+   CHECK(postcode_parse("M12 3AA", false) == postcode_parse("M123 AA", false));
+   CHECK(postcode_parse("M1 23", true) == 0);                                       // but not in a fragment
 
    postal_code gb_out = make("GB", "SW1A", &ok);
    CHECK(ok);
