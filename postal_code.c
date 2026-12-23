@@ -6,6 +6,7 @@
 #include <varatt.h>      // split out of postgres.h in PostgreSQL 16
 #endif
 #include <fmgr.h>
+#include <common/hashfn.h>
 #include <utils/builtins.h>
 #include <libpq/pqformat.h>
 #include <access/htup_details.h>
@@ -65,6 +66,8 @@ Datum postal_code_lt       (PG_FUNCTION_ARGS);
 Datum postal_code_gt       (PG_FUNCTION_ARGS);
 Datum postal_code_lte      (PG_FUNCTION_ARGS);
 Datum postal_code_gte      (PG_FUNCTION_ARGS);
+Datum postal_code_hash     (PG_FUNCTION_ARGS);
+Datum postal_code_hash_extended (PG_FUNCTION_ARGS);
 Datum postal_code_from_parts (PG_FUNCTION_ARGS);
 Datum postal_code_lenient  (PG_FUNCTION_ARGS);
 Datum postal_code_lower_bound (PG_FUNCTION_ARGS);
@@ -567,6 +570,20 @@ Datum postal_code_lte (PG_FUNCTION_ARGS) {
 PG_FUNCTION_INFO_V1(postal_code_gte);
 Datum postal_code_gte (PG_FUNCTION_ARGS) {
    PG_RETURN_BOOL(PG_GETARG_POSTAL_CODE(0) >= PG_GETARG_POSTAL_CODE(1));
+}
+
+
+// For hash joins, hash aggregation and hash partitioning (the extended form, which takes a seed).
+PG_FUNCTION_INFO_V1(postal_code_hash);
+Datum postal_code_hash (PG_FUNCTION_ARGS) {
+   postal_code pc = PG_GETARG_POSTAL_CODE(0);
+   return hash_any((unsigned char *) &pc, sizeof pc);
+}
+
+PG_FUNCTION_INFO_V1(postal_code_hash_extended);
+Datum postal_code_hash_extended (PG_FUNCTION_ARGS) {
+   postal_code pc = PG_GETARG_POSTAL_CODE(0);
+   return hash_any_extended((unsigned char *) &pc, sizeof pc, (uint64) PG_GETARG_INT64(1));
 }
 
 

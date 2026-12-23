@@ -626,7 +626,8 @@ prefix ranges are exact: `lower_bound`/`upper_bound`/`postal_prefix` return real
 never a string the pattern would reject. `%` and index use, `outcode()`,
 `is_valid_postal_code()`/`to_postal_code()`, the country lock and binary send/receive all work.
 Separators (a space or hyphen the pattern has) may be left out of the input and are put
-back, and letters are accepted in either case.
+back, and letters are accepted in either case. If they could be put back in more than one
+way the text is refused: with a pattern that has both `A1-2` and `A-12`, `A12` is neither.
 
 * **The country's own letters.** Some countries write the ISO code into the code itself:
   `VG1110` in the British Virgin Islands, `AD500`, `AZ 1000`, `HT6110`. The pattern leaves

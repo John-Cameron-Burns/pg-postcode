@@ -36,7 +36,8 @@
 // '-' themselves, [ ... ] an optional part (nesting allowed): "NNNNN[-NNNN]" means \d{5}(-\d{4})?.
 // A regular expression is written between slashes: "/\d{3}(-\d{2,3})?/".
 //
-// Separators (a space or hyphen the pattern has) may be left out of the input and are put back.
+// Separators (a space or hyphen the pattern has) may be left out of the input and are put back, if there is only one way
+// to do that. Text that is a code (or a prefix of one) just as it stands is always read as that.
 //
 // This file is Postgres-free so the engine can be driven and tested on its own
 // (test_postal_code_pattern.c).

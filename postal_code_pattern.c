@@ -674,7 +674,9 @@ static inline int upcase (int c) { return (c >= 'a' && c <= 'z') ? c - 32 : c; }
 
 // Walks text through the automaton, putting back a space or hyphen the pattern wants and the text left out.
 // Returns the final state (or -1), and in *rank the number of codes that sort before the text's first code.
-static int walk (const pc_pattern *p, const char *text, uint64_t *rank) {
+// *restored says whether a separator was put back; if so, the caller must check that there was only one way to do it.
+static int walk (const pc_pattern *p, const char *text, uint64_t *rank, bool *restored) {
+   *restored = false;
    int s = 0;
    uint64_t r = 0;
    for (const char *t = text; *t; t++) {
@@ -692,7 +694,7 @@ static int walk (const pc_pattern *p, const char *text, uint64_t *rank) {
                r += p->accept[s] + p->before[(size_t) s * (NCH + 1) + (sep - PC_PAT_FIRST)];
                s = u;
                nx = p->next[(size_t) s * NCH + ci];
-               found = true;
+               found = *restored = true;
             }
          }
          if (!found) return -1;
@@ -704,11 +706,45 @@ static int walk (const pc_pattern *p, const char *text, uint64_t *rank) {
    return s;
 }
 
+// Whether separators can be put back into text in two or more ways: "A12" could be A1-2 or A-12 if the pattern has both.
+// whole: only ways that make a complete code count; otherwise, any that start one. Follows every way at once,
+// as the states they lead to and how many (up to two) lead to each.
+static bool several_readings (const pc_pattern *p, const char *text, bool whole) {
+   int16_t st[2][PC_PAT_MAX_STATES], where[PC_PAT_MAX_STATES];
+   uint8_t ways[2][PC_PAT_MAX_STATES];
+   int n = 1, cur = 0;
+   for (int s = 0; s < p->nstates; s++) where[s] = -1;
+   st[0][0] = 0;
+   ways[0][0] = 1;
+   for (const char *t = text; *t && n; t++) {
+      int ci = upcase((unsigned char) *t) - PC_PAT_FIRST, m = 0;
+      if (ci < 0 || ci >= NCH) return false;
+      for (int i = 0; i < n; i++)
+         for (int k = 0; k < 3; k++) {                      // as it is, after a space, after a hyphen
+            int s = st[cur][i];
+            if (k) s = p->next[(size_t) s * NCH + ((k == 1 ? ' ' : '-') - PC_PAT_FIRST)];
+            if (s >= 0) s = p->next[(size_t) s * NCH + ci];
+            if (s < 0) continue;
+            if (where[s] < 0) { where[s] = (int16_t) m; st[!cur][m] = (int16_t) s; ways[!cur][m++] = 0; }
+            uint8_t *w = &ways[!cur][where[s]];
+            *w = (uint8_t) (*w + ways[cur][i] > 1 ? 2 : *w + ways[cur][i]);
+         }
+      cur = !cur;
+      n = m;
+      for (int i = 0; i < n; i++) where[st[cur][i]] = -1;
+   }
+   int total = 0;
+   for (int i = 0; i < n; i++) if (!whole || p->accept[st[cur][i]]) total += ways[cur][i];
+   return total > 1;
+}
+
 bool pc_pattern_parse (const pc_pattern *p, const char *text, uint64_t *rank) {
    if (!text || !*text) return false;
    uint64_t r;
-   int s = walk(p, text, &r);
+   bool restored;
+   int s = walk(p, text, &r, &restored);
    if (s < 0 || !p->accept[s]) return false;
+   if (restored && several_readings(p, text, true)) return false;
    *rank = r;
    return true;
 }
@@ -746,8 +782,10 @@ bool pc_pattern_valid (const pc_pattern *p, uint64_t rank) {
 bool pc_pattern_range (const pc_pattern *p, const char *prefix, uint64_t *lo, uint64_t *hi, bool *unbounded) {
    if (!prefix || !*prefix) return false;
    uint64_t r;
-   int s = walk(p, prefix, &r);
+   bool restored;
+   int s = walk(p, prefix, &r, &restored);
    if (s < 0 || p->count[s] == 0) return false;
+   if (restored && several_readings(p, prefix, false)) return false;
    *lo = r;
    uint64_t end = r + p->count[s];
    *unbounded = end >= p->total;

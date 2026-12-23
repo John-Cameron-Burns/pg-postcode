@@ -270,7 +270,26 @@ static void expect_words (const char *spec, const char *words) {          // com
    free(p);
 }
 
+// Text without its separators, when they could go back in more than one way, is refused rather than guessed at.
+static void test_readings (void) {
+   char err[200];
+   uint64_t r, lo, hi;
+   bool unb;
+   pc_pattern *p = compile_spec("/A1-2|A-12|B1 2|B1-2|C12|C1-2|D1-2|D1-23|E-1|E1-2-3/", err, sizeof err);
+   CHECK(p != NULL);
+   if (!p) return;
+   const char *yes[] = { "A1-2", "A-12", "B1 2", "B1-2", "C12", "C1-2", "D12", "D123", "E123", "E1-23", "E12-3" };
+   const char *no[]  = { "A12", "a12", "B12", "E1", "E12", "A1", "A1-23" };
+   for (size_t i = 0; i < sizeof yes / sizeof *yes; i++) CHECK(pc_pattern_parse(p, yes[i], &r));
+   for (size_t i = 0; i < sizeof no / sizeof *no; i++) CHECK(!pc_pattern_parse(p, no[i], &r));
+   CHECK(!pc_pattern_range(p, "A12", &lo, &hi, &unb) && !pc_pattern_range(p, "B12", &lo, &hi, &unb));
+   CHECK(pc_pattern_range(p, "A1", &lo, &hi, &unb) && hi == lo + 1);       // as it stands, the start of A1-2 only
+   CHECK(pc_pattern_range(p, "D12", &lo, &hi, &unb) && hi == lo + 2);
+   free(p);
+}
+
 int main (void) {
+   test_readings();
    // ---- small, hand-checked
    expect_words("/A|B/", "A,B");
    expect_words("/(A|B)C?/", "A,AC,B,BC");

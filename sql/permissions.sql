@@ -21,6 +21,14 @@ SELECT outcode(pc) FROM permissions_test ORDER BY pc;
 SELECT part(pc, 'area') AS area, parts(pc), prefix_of(pc, 'district') FROM permissions_test WHERE pc % 'GB-SW';
 SELECT parts(pc) FROM permissions_test WHERE pc % 'NL-1';
 
+-- everything there is to look at
+SELECT format, name, note FROM postal_code_world WHERE iso2 = 'GI';
+SELECT name FROM postal_code_parts WHERE iso2 = 'GB' ORDER BY ord;
+SELECT column_name, locked_to_country FROM postal_code_columns WHERE table_name = 'permissions_test' ORDER BY 1;
+SELECT c.relname AS not_readable FROM pg_class c JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+     JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'postcode'
+WHERE c.relkind IN ('r', 'v') AND NOT has_table_privilege(c.oid, 'SELECT');
+
 -- but not change the formats
 SELECT add_country_template('XQ', 'NNN');
 SELECT remove_country_format('US');

@@ -55,11 +55,41 @@ SELECT parts(pc) FROM permissions_test WHERE pc % 'NL-1';
  {"digits": "1012", "letters": "AB"}
 (1 row)
 
+-- everything there is to look at
+SELECT format, name, note FROM postal_code_world WHERE iso2 = 'GI';
+ format |   name    |          note           
+--------+-----------+-------------------------
+ GB     | Gibraltar | GX11 1AA, the UK format
+(1 row)
+
+SELECT name FROM postal_code_parts WHERE iso2 = 'GB' ORDER BY ord;
+   name   
+----------
+ area
+ district
+ sector
+ walk
+(4 rows)
+
+SELECT column_name, locked_to_country FROM postal_code_columns WHERE table_name = 'permissions_test' ORDER BY 1;
+ column_name | locked_to_country 
+-------------+-------------------
+ pc          | 
+ us          | US
+(2 rows)
+
+SELECT c.relname AS not_readable FROM pg_class c JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+     JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'postcode'
+WHERE c.relkind IN ('r', 'v') AND NOT has_table_privilege(c.oid, 'SELECT');
+ not_readable 
+--------------
+(0 rows)
+
 -- but not change the formats
 SELECT add_country_template('XQ', 'NNN');
 ERROR:  permission denied for table postal_code_languages
 SELECT remove_country_format('US');
-ERROR:  permission denied for table postal_code_builtin_countries
+ERROR:  permission denied for table postal_code_user_countries
 DELETE FROM postal_code_languages;
 ERROR:  permission denied for table postal_code_languages
 RESET ROLE;

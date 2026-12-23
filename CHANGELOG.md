@@ -2,8 +2,7 @@
 
 ## 2.1.2 (unreleased)
 
-**Upgrading:** install the new files, then `ALTER EXTENSION postcode UPDATE;`, which is needed only for the change to privileges. The
-rest is in the C code, which new sessions pick up as soon as it is installed. Nothing stored changes.
+**Upgrading:** install the new files, then `ALTER EXTENSION postcode UPDATE;` in each database, then reconnect. Nothing stored changes.
 
 * **A very deep or very long pattern could crash the server**, for any user able to call `postal_code_pattern_check()` and the other
   functions that take a pattern. Optional parts in a template may now be nested at most 30 deep, as groups in a regular expression
@@ -16,8 +15,17 @@ rest is in the C code, which new sessions pick up as soon as it is installed. No
   something empty millions of times is refused as too large, and the check that named parts are unambiguous falls back to looking at a
   sample of the codes, and says so, when an exact answer would take too long.
 * **Only the extension's owner and superusers could use `postal_code`**: for anyone else even `'US-90210'::postal_code` was "permission
-  denied". Everyone may now read the three tables and views it looks things up in (`postal_code_country_formats`,
-  `postal_code_languages`, `postal_code_format_parts`). Changing them still takes privileges of its own.
+  denied". Everyone may now read the extension's tables and views. Changing them still takes privileges of its own.
+* **Equality joins could be extremely slow.** `=` on `postcode`, `postal_code` and `dps` could not be used for a hash or merge join, so
+  a join with no index to use compared every pair of rows: two tables of 36,000 postcodes took over 25 seconds, and now take
+  milliseconds. Hash aggregation, hash indexes and hash partitioning work too.
+* **Queries that used the types never ran in parallel**, because no function was marked as safe to. All are now, but the ones that change
+  the formats.
+* **Restoring a dump could lose rows.** `is_valid_postal_code()` and `prefix_of(postal_code, text)` failed when the extension's schema was
+  not on the `search_path`, as it is not during `pg_restore`, so a table with one in a `CHECK` came back empty (with an error).
+* **Text that could be two codes was read as one of them.** With a pattern that has both `A1-2` and `A-12`, `A12` was taken as `A-12`.
+  It is refused now, as input and as a fragment. No built-in pattern has such codes.
+* Country names in `postal_code_world` ended in a line break.
 
 Also changed:
 

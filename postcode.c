@@ -5,6 +5,7 @@
 #include <utils/builtins.h>
 #include <utils/fmgrprotos.h>
 #include <libpq/pqformat.h>
+#include <common/hashfn.h>
 
 // For postcode_eq_partial_support() -- planner-support-function API used
 // to rewrite % into an indexable range at plan time (see its own comment
@@ -41,6 +42,8 @@ Datum postcode_lt             (PG_FUNCTION_ARGS);
 Datum postcode_gt             (PG_FUNCTION_ARGS);
 Datum postcode_lte            (PG_FUNCTION_ARGS);
 Datum postcode_gte            (PG_FUNCTION_ARGS);
+Datum postcode_hash           (PG_FUNCTION_ARGS);
+Datum postcode_hash_extended  (PG_FUNCTION_ARGS);
 Datum postcode_cmp_partial    (PG_FUNCTION_ARGS);
 Datum postcode_eq_partial     (PG_FUNCTION_ARGS);
 Datum postcode_ne_partial     (PG_FUNCTION_ARGS);
@@ -62,6 +65,8 @@ Datum dps_lt                  (PG_FUNCTION_ARGS);
 Datum dps_gt                  (PG_FUNCTION_ARGS);
 Datum dps_lte                 (PG_FUNCTION_ARGS);
 Datum dps_gte                 (PG_FUNCTION_ARGS);
+Datum dps_hash                (PG_FUNCTION_ARGS);
+Datum dps_hash_extended       (PG_FUNCTION_ARGS);
 Datum dps_to_text             (PG_FUNCTION_ARGS);
 Datum text_to_dps             (PG_FUNCTION_ARGS);
 
@@ -235,6 +240,24 @@ PG_FUNCTION_INFO_V1(postcode_gte);
 
 Datum postcode_gte (PG_FUNCTION_ARGS) {
    PG_RETURN_BOOL(PG_GETARG_POSTCODE(0) >= PG_GETARG_POSTCODE(1));
+}
+
+
+// For hash joins, hash aggregation and hash partitioning (the extended form, which takes a seed).
+PG_FUNCTION_INFO_V1(postcode_hash);
+Datum postcode_hash (PG_FUNCTION_ARGS) { return hash_uint32(PG_GETARG_POSTCODE(0)); }
+
+PG_FUNCTION_INFO_V1(postcode_hash_extended);
+Datum postcode_hash_extended (PG_FUNCTION_ARGS) {
+   return hash_uint32_extended(PG_GETARG_POSTCODE(0), (uint64) PG_GETARG_INT64(1));
+}
+
+PG_FUNCTION_INFO_V1(dps_hash);
+Datum dps_hash (PG_FUNCTION_ARGS) { return hash_uint32((uint32) PG_GETARG_DPS(0)); }
+
+PG_FUNCTION_INFO_V1(dps_hash_extended);
+Datum dps_hash_extended (PG_FUNCTION_ARGS) {
+   return hash_uint32_extended((uint32) PG_GETARG_DPS(0), (uint64) PG_GETARG_INT64(1));
 }
 
 
