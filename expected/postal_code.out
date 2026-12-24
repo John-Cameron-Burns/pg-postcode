@@ -646,14 +646,14 @@ SELECT add_country_format('XZ', 'FR');
 -- unknown format name
 SELECT add_country_format('XX', 'NOPE');
 ERROR:  unknown postal_code format NOPE, must be one of: BR, CA, CZ, FR, GB, IE, LU, US, pattern (or use add_country_template() to define a new one)
-CONTEXT:  PL/pgSQL function add_country_format(text,text) line 9 at RAISE
+CONTEXT:  PL/pgSQL function public.add_country_format(text,text) line 11 at RAISE
 -- malformed country code
 SELECT add_country_format('DEU', 'FR');
 ERROR:  country code must be exactly two letters, got DEU
-CONTEXT:  PL/pgSQL function add_country_format(text,text) line 6 at RAISE
+CONTEXT:  PL/pgSQL function public.add_country_format(text,text) line 8 at RAISE
 SELECT add_country_format('1E', 'FR');
 ERROR:  country code must be exactly two letters, got 1E
-CONTEXT:  PL/pgSQL function add_country_format(text,text) line 6 at RAISE
+CONTEXT:  PL/pgSQL function public.add_country_format(text,text) line 8 at RAISE
 -- removing an assignment: existing STORED values are unaffected --
 -- decoding uses the format already packed into the value's own bits,
 -- never a fresh lookup -- but parsing NEW text for that country now

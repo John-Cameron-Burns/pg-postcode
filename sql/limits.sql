@@ -5,7 +5,7 @@
 -- Binary input, with the bytes made by copying out numbers. postcode is 8 bits of area, 4 and 6 of district, 4 of sector and
 -- 5 + 5 of walk; digits count from 1, letters from 1, and in the district's second character letters from 18.
 CREATE FUNCTION pg_temp.uk(area int, d1 int, d2 int, sector int, w1 int, w2 int) RETURNS int LANGUAGE sql AS
-   'SELECT area << 24 | d1 << 20 | d2 << 14 | sector << 10 | w1 << 5 | w2';
+   'SELECT (area << 24) | (d1 << 20) | (d2 << 14) | (sector << 10) | (w1 << 5) | w2';
 CREATE TEMP TABLE uk (p postcode);
 CREATE TEMP TABLE pc (p postal_code);
 
@@ -28,7 +28,7 @@ SELECT p, p::text::postcode = p AS reloads FROM uk ORDER BY p;
 \copy (SELECT pg_temp.uk(1, 1, 6, 1, 1, 1)) TO 'results/limits.data' (FORMAT binary)
 \copy uk FROM 'results/limits.data' (FORMAT binary)
 
--- postal_code: 10 bits of country, 6 of format, 48 of code. GB is format 6 at the time of writing, so take it from a value.
+-- postal_code: 10 bits of country, 6 of format, 48 of code, which for GB is a postcode as above. Start from real values.
 CREATE TEMP TABLE bits AS SELECT 0::bigint AS gb, 0::bigint AS us;
 \copy (SELECT 'GB-AB1 1AA'::postal_code, 'US-90210'::postal_code) TO 'results/limits.data' (FORMAT binary)
 \copy bits FROM 'results/limits.data' (FORMAT binary)
@@ -43,6 +43,13 @@ SELECT p FROM pc;
 \copy pc FROM 'results/limits.data' (FORMAT binary)
 \copy (SELECT us & ~(31::bigint << 54) | (26::bigint << 54) FROM bits) TO 'results/limits.data' (FORMAT binary)
 \copy pc FROM 'results/limits.data' (FORMAT binary)
+
+-- a table may hold such codes from before: they are still shown, with a ? for what is wrong, but not as real ones
+BEGIN;
+CREATE CAST (int AS postcode) WITHOUT FUNCTION;
+SELECT p, part(p, 'area') AS no_parts FROM (SELECT pg_temp.uk(1, 2, 0, 11, 1, 1)::postcode UNION ALL SELECT pg_temp.uk(1, 2, 0, 1, 1, 27)::postcode) v(p);
+SELECT pg_temp.uk(200, 2, 0, 1, 1, 1)::postcode;
+ROLLBACK;
 
 -- range_upper() carries, instead of going one past the end of a field
 SELECT f, range_lower(f), range_upper(f) FROM unnest(ARRAY['SW1A 1ZZ', 'SW1A 1AZ', 'LS1 9', 'LS1 9ZZ', 'LS99', 'LS9Z', 'LS9Z 9ZZ', 'LS0', 'LS0 9', 'ZE', 'GX', 'LS1', 'BA']) f;
