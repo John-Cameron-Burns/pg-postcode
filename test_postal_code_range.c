@@ -265,7 +265,7 @@ int main (void) {
    NOT_A_FRAGMENT("GB", "SW1A 1CA");
    NOT_A_FRAGMENT("GB", "W1I");                                 // A9A: I is not one of A-H J K P S-U W
    RANGE_IS("GB", "W1H",        "W1H",         "W1J");       // after H, J: I is skipped
-   RANGE_IS("GB", "LS0",        "LS0",         "LS01");     // there is no LS00
+   RANGE_IS("GB", "LS0",        "LS0",         "LS0A");     // there is no LS00
    RANGE_IS("GB", "SW1A",       "SW1A",        "SW1B");
    RANGE_IS("GB", "LS9",        "LS9",         "LS90");
    RANGE_IS("GB", "SW1A 1",     "SW1A 1AA",    "SW1A 2AA");

@@ -5,6 +5,7 @@
 #include <utils/builtins.h>
 #include <utils/fmgrprotos.h>
 #include <libpq/pqformat.h>
+#include <common/hashfn.h>
 
 // For postcode_eq_partial_support() -- planner-support-function API used
 // to rewrite % into an indexable range at plan time (see its own comment
@@ -14,7 +15,8 @@
 #include <nodes/makefuncs.h>    // makeConst(), make_opclause(), make_andclause()
 #include <nodes/value.h>        // makeString()
 #include <nodes/supportnodes.h> // SupportRequestSimplify
-#include <catalog/namespace.h>  // OpernameGetOprid()
+#include <access/stratnum.h>
+#include <optimizer/optimizer.h> // contain_volatile_functions()
 
 #ifdef PG_MODULE_MAGIC
 PG_MODULE_MAGIC;
@@ -22,6 +24,7 @@ PG_MODULE_MAGIC;
 
 #include "postcode.h"
 #include "binfmt.h"
+#include "postal_code_country.h"  // pc_btree_operator()
 
 #define PG_RETURN_POSTCODE(p) return UInt32GetDatum(p)
 #define PG_GETARG_POSTCODE(n) DatumGetUInt32(PG_GETARG_DATUM(n))
@@ -41,6 +44,8 @@ Datum postcode_lt             (PG_FUNCTION_ARGS);
 Datum postcode_gt             (PG_FUNCTION_ARGS);
 Datum postcode_lte            (PG_FUNCTION_ARGS);
 Datum postcode_gte            (PG_FUNCTION_ARGS);
+Datum postcode_hash           (PG_FUNCTION_ARGS);
+Datum postcode_hash_extended  (PG_FUNCTION_ARGS);
 Datum postcode_cmp_partial    (PG_FUNCTION_ARGS);
 Datum postcode_eq_partial     (PG_FUNCTION_ARGS);
 Datum postcode_ne_partial     (PG_FUNCTION_ARGS);
@@ -62,6 +67,8 @@ Datum dps_lt                  (PG_FUNCTION_ARGS);
 Datum dps_gt                  (PG_FUNCTION_ARGS);
 Datum dps_lte                 (PG_FUNCTION_ARGS);
 Datum dps_gte                 (PG_FUNCTION_ARGS);
+Datum dps_hash                (PG_FUNCTION_ARGS);
+Datum dps_hash_extended       (PG_FUNCTION_ARGS);
 Datum dps_to_text             (PG_FUNCTION_ARGS);
 Datum text_to_dps             (PG_FUNCTION_ARGS);
 
@@ -88,29 +95,23 @@ static inline int postcode_free_bits (postcode b) {
    return 0;
 }
 
-// Raises sector/walk1/walk2 from "unset" (0) to their real minimum (1)
-// wherever they're currently unset -- turns a range_lower()/
-// range_upper() boundary from a raw partial bit pattern into a real,
-// valid, renderable postcode, without changing what it compares as (see
-// the long comment above postcode_range_lower()/postcode_range_upper()
-// for why that holds). Must only ever be applied to an already-computed
-// boundary value, never folded into the free-bits arithmetic itself --
-// postcode_free_bits() has to see which field is genuinely absent in the
-// fragment's own raw parse to land the boundary in the right place;
-// filling first would hide that from it.
-//
-// district1 is included (not just sector/walk): unlike district2, a
-// real postcode can never have district1 absent -- postcode_binchk()
-// requires it -- so "BA" (area only) fills to "BA0 0AA", not something
-// still missing its district entirely. district2 itself is deliberately
-// never touched -- see the comment above postcode_range_lower() for why.
-__attribute__((warn_unused_result))
-static inline postcode postcode_fill_boundary (postcode p) {
-   if (! GET_DISTRICT1(p)) SET_DISTRICT1(p, 1);
-   if (! GET_SECTOR(p))    SET_SECTOR(p, 1);
-   if (! GET_WALK1(p))     SET_WALK1(p, 1);
-   if (! GET_WALK2(p))     SET_WALK2(p, 1);
-   return p;
+// The bounds of a parsed fragment, as real postcodes: the first that matches it, and the first after all that do.
+// The second is found by adding one just above the fragment's free bits, which may leave a field one past its last
+// value ("SW1A 1ZZ", "LS99"); postcode_first_from() carries that into the field before. Nothing real sorts between
+// the raw value and the result, so what the bounds include is not affected.
+static inline postcode postcode_lower_bound (postcode b) { return postcode_first_from(b); }
+static inline postcode postcode_upper_bound (postcode b, int free_bits) { return postcode_first_from(b + (1u << free_bits)); }
+
+// Values that are not postcodes but are printed all the same (with '?' for what is wrong) instead of being an error:
+// the upper bound of the last area, and those that binary input and range_upper() could produce before 2.1.2, with a
+// field one past its last value. A table may hold some, and has to stay readable for them to be found.
+static bool postcode_printable (postcode p) {
+   return GET_AREA(p) >= 1      && GET_AREA(p) <= N_ELEMS(areas) + 1 &&
+          GET_DISTRICT1(p) >= 1 && GET_DISTRICT1(p) <= 11 &&
+          (GET_DISTRICT2(p) <= 11 || (GET_DISTRICT2(p) >= 18 && GET_DISTRICT2(p) <= 43)) &&
+          GET_SECTOR(p) >= 1    && GET_SECTOR(p) <= 11 &&
+          GET_WALK1(p) >= 1     && GET_WALK1(p) <= 27 &&
+          GET_WALK2(p) >= 1     && GET_WALK2(p) <= 27;
 }
 
 
@@ -132,7 +133,7 @@ PG_FUNCTION_INFO_V1(postcode_out);
 Datum postcode_out (PG_FUNCTION_ARGS) {
    postcode p = PG_GETARG_POSTCODE(0);
 
-   if (! postcode_binchk(p))
+   if (! postcode_printable(p))
       ereport(ERROR, (errcode(ERRCODE_DATA_CORRUPTED),
                       errmsg (_("cannot render corrupted binary data to text"))));
 
@@ -238,6 +239,24 @@ Datum postcode_gte (PG_FUNCTION_ARGS) {
 }
 
 
+// For hash joins, hash aggregation and hash partitioning (the extended form, which takes a seed).
+PG_FUNCTION_INFO_V1(postcode_hash);
+Datum postcode_hash (PG_FUNCTION_ARGS) { return hash_uint32(PG_GETARG_POSTCODE(0)); }
+
+PG_FUNCTION_INFO_V1(postcode_hash_extended);
+Datum postcode_hash_extended (PG_FUNCTION_ARGS) {
+   return hash_uint32_extended(PG_GETARG_POSTCODE(0), (uint64) PG_GETARG_INT64(1));
+}
+
+PG_FUNCTION_INFO_V1(dps_hash);
+Datum dps_hash (PG_FUNCTION_ARGS) { return hash_uint32((uint32) PG_GETARG_DPS(0)); }
+
+PG_FUNCTION_INFO_V1(dps_hash_extended);
+Datum dps_hash_extended (PG_FUNCTION_ARGS) {
+   return hash_uint32_extended((uint32) PG_GETARG_DPS(0), (uint64) PG_GETARG_INT64(1));
+}
+
+
 PG_FUNCTION_INFO_V1(postcode_cmp_partial);
 
 Datum postcode_cmp_partial (PG_FUNCTION_ARGS) {
@@ -289,7 +308,7 @@ Datum postcode_eq_partial (PG_FUNCTION_ARGS) {
 // false as it always has.
 //
 // Mirrors postcode_range_lower()/postcode_range_upper()'s own bounds
-// logic exactly (same postcode_parse()/postcode_free_bits() calls) so
+// logic exactly (the same functions) so
 // this can't drift out of sync with what those functions -- or %
 // itself, via postcode_mask() -- consider a match, the same discipline
 // postcode_free_bits()'s own comment already holds itself to.
@@ -323,6 +342,10 @@ Datum postcode_eq_partial_support (PG_FUNCTION_ARGS) {
       if (fragconst->constisnull)
          PG_RETURN_POINTER(NULL);
 
+      // the rewrite has the left-hand side twice, so it must not matter how often it is evaluated
+      if (contain_volatile_functions(colexpr))
+         PG_RETURN_POINTER(NULL);
+
       lower = postcode_parse(text_to_cstring(DatumGetTextPP(fragconst->constvalue)), true);
       free_bits = postcode_free_bits(lower);
 
@@ -330,19 +353,13 @@ Datum postcode_eq_partial_support (PG_FUNCTION_ARGS) {
          PG_RETURN_POINTER(NULL); // invalid fragment -- let the plain function reject it at runtime, as it always has
 
       {
-         // Filled the same way, and for the same reason, as
-         // postcode_range_lower()/postcode_range_upper()'s own results
-         // (see their comment) -- doesn't change what either bound
-         // compares as, only keeps this in lockstep with what those
-         // functions would themselves produce for the same fragment, so
-         // there's no drift between the rewritten plan's embedded
-         // constants and the equivalent hand-written range_lower()/
-         // range_upper() query a user would otherwise write.
-         postcode lowerFilled = postcode_fill_boundary(lower);
-         postcode upperFilled = postcode_fill_boundary(lower + (1u << free_bits));
+         // The same two functions as range_lower() and range_upper(), so the plan is the one that the
+         // query written out with those would get.
+         postcode lowerFilled = postcode_lower_bound(lower);
+         postcode upperFilled = postcode_upper_bound(lower, free_bits);
          Oid postcodeOid = exprType(colexpr);
-         Oid geOid = OpernameGetOprid(list_make1(makeString(">=")), postcodeOid, postcodeOid);
-         Oid ltOid = OpernameGetOprid(list_make1(makeString("<")),  postcodeOid, postcodeOid);
+         Oid geOid = pc_btree_operator(postcodeOid, BTGreaterEqualStrategyNumber);
+         Oid ltOid = pc_btree_operator(postcodeOid, BTLessStrategyNumber);
          Const *lowerConst = makeConst(postcodeOid, -1, InvalidOid, sizeof(postcode), UInt32GetDatum(lowerFilled), false, true);
          Const *upperConst = makeConst(postcodeOid, -1, InvalidOid, sizeof(postcode), UInt32GetDatum(upperFilled), false, true);
          OpExpr *geExpr, *ltExpr;
@@ -398,48 +415,10 @@ Datum postcode_ne_partial (PG_FUNCTION_ARGS) {
 // silently returning a value, unlike %/!% -- these are meant to be
 // called with a literal, known-good fragment when constructing a query.
 //
-// As of 1.3.3, both returned values are real, valid, renderable
-// postcodes -- not the raw partial bit pattern this used to return for
-// any fragment shorter than a full 7-character code. postcode_fill_boundary()
-// (just below, alongside postcode_mask()/postcode_free_bits() -- the two
-// functions this one is derived from and has to stay consistent with)
-// raises sector/walk1/walk2 from "unset" (0) to their real
-// minimum (1, ie the digit/letter 'A') wherever the free-bits computation
-// above left them unset, AFTER that computation, never before -- which
-// field is "the first absent one" has to be decided from the fragment's
-// own raw parse, not from a value that's already had absent fields
-// filled in, or the boundary would land in the wrong place entirely.
-// Only ever raises a field, never lowers one, so it can only move a
-// boundary up towards (never past) the nearest real value on that side:
-// range_lower(X)'s filled result is still <= every value matching X
-// (the true minimum, since sector/walk's real minimum IS 1, not 0), and
-// range_upper(X)'s filled result is still the exact value of
-// range_lower(Y) for whichever fragment Y turns out to immediately
-// follow X in sort order -- still a real postcode itself, still strictly
-// greater than every value matching X, so the half-open interval
-// `code >= range_lower(X) AND code < range_upper(X)` stays exactly as
-// correct as it was with the old unfilled values, just now with both
-// ends actually displayable. district2 is deliberately never touched by
-// the fill -- its "absent" state is itself a real, meaningful encoding
-// (a single-digit district, eg "LS1"), not a gap the way sector/walk's
-// zero state is; filling it in would silently change which postcodes
-// the fragment matches, not just how the boundary renders (would turn
-// "LS1" into "LS10").
-//
-// One field this doesn't reach: if range_upper() free_bits==0 (a full
-// code) and that code's own walk2 is already at its max ('Z'), +1
-// overflows walk2 out of its valid range with nothing left to carry
-// into -- the pre-existing, already-documented edge case immediately
-// below. Full carry propagation across every field was judged out of
-// scope for this pass; postcode_render()'s '?' fallback (1.3.3, see
-// binfmt.c) still renders that one specific case gracefully rather than
-// raising, same as it does for any other invalid field.
-//
-// Confirmed live: range_upper() on a full code ending in a walk letter of
-// 'Z' can even render as a non-alphabetic character (Z's raw value + 1)
-// if forced through ::text -- harmless for its actual purpose (comparison
-// bounds don't need to look like real postcodes, only sort correctly
-// relative to them, which this does).
+// Both values are real postcodes (see postcode_lower_bound() above): range_upper(X) is range_lower(Y) of whichever
+// fragment Y comes next. district2 stays unset where the fragment has none, because that is itself a district ("LS1"
+// is not "LS10"). The one exception is range_upper() of the last area (GX), after which there is no postcode: that
+// prints as "?0 0AA" and sorts after everything.
 
 PG_FUNCTION_INFO_V1(postcode_range_lower);
 
@@ -451,7 +430,7 @@ Datum postcode_range_lower (PG_FUNCTION_ARGS) {
       ereport(ERROR, (errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
                       errmsg (_("invalid postcode prefix"))));
 
-   PG_RETURN_POSTCODE(postcode_fill_boundary(b));
+   PG_RETURN_POSTCODE(postcode_lower_bound(b));
 }
 
 
@@ -465,7 +444,7 @@ Datum postcode_range_upper (PG_FUNCTION_ARGS) {
       ereport(ERROR, (errcode(ERRCODE_INVALID_TEXT_REPRESENTATION),
                       errmsg (_("invalid postcode prefix"))));
 
-   PG_RETURN_POSTCODE(postcode_fill_boundary(b + (1u << free_bits)));
+   PG_RETURN_POSTCODE(postcode_upper_bound(b, free_bits));
 }
 
 

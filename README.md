@@ -1,4 +1,4 @@
-postcode 2.0.1
+postcode 2.1.2
 ==============
 Two PostgreSQL types for postal codes, both compact, validated and optimised for B-tree
 indexing and prefix (district) matching:
@@ -38,7 +38,10 @@ data source such as [Code-Point Open](http://www.ordnancesurvey.co.uk)
 
 The text parser is relatively tolerant of varied formatting and will correct
 for capitalisation and a variable number (or lack of) spaces between the
-outward and inward codes.
+outward and inward codes. A space in the wrong place is corrected too: a full
+postcode always ends in a digit and two letters, so if what comes before them is
+a valid outcode there is only one way to read it (`M12 AA` is `M1 2AA`, `M123 AA`
+is `M12 3AA`).
 
 
 Rendering
@@ -128,7 +131,9 @@ postcodes too. The interval is always half-open and exclusive at the top
 comparison -- so it being a real postcode (specifically, the real lower
 bound of whatever comes next) is exactly the tiling property that makes
 adjacent fragments' ranges meet with no gap and no overlap, not a loose
-end.
+end. The one bound that is not a real postcode is `range_upper('GX')`: GX is
+the last area in the type's order, so nothing follows it, and the bound is
+shown as `?0 0AA`.
 
 A B-tree index for the encoded type will be approximately 25% smaller than
 an equivalent index on a column of type text. This may give a performance
@@ -341,7 +346,9 @@ parses wins:
   so `IM1 1AA` is unaffected and `IM1 SPT` is still rejected;
 * spaces and hyphens swapped -- `1050 010` for `1050-010`, `L 1820` for `L-1820`;
 * spaces dropped -- `06 830`, `19 801`, `K1A0B1` -- or dots, as in the Brazilian
-  `06.026-170`.
+  `06.026-170`. Not in a UK code that ends in a digit standing apart from another
+  digit: `GB-M1 2` is refused, because it could be a postcode in M1 cut short or the
+  district M12.
 
 Beyond that, a Brazilian CEP and a US ZIP+4 may be written without their hyphen
 (`01139020`, `902101234`), which is how they usually are.
@@ -609,7 +616,8 @@ letter, `X` either, a space or hyphen, `[ ... ]` around an optional part (they m
 or a *regular expression* written between slashes. A regular expression is a bounded subset
 of POSIX: literals, `\d`, classes (`[A-HJ-NP-Z]`, `[^0]`), `?`, `{n}`, `{n,m}`, groups
 `( )` and `(?: )`, alternation `|`, and `^ $` at the ends. It has no `*`, `+`, `.` or
-lookahead (a pattern must be finite) and is upper case (input is folded). It can say what
+lookahead (a pattern must be finite) and is upper case (input is folded; a class such as `[^0]`
+never includes the lower-case letters, and is stored as `[^a-z0]` to say so). It can say what
 a template cannot: that a letter is never used (`[A-HJ-NP-Z]`), that a part is one of
 several lengths, that a code starts with a fixed prefix, that `0000` is not a code.
 
@@ -621,7 +629,8 @@ prefix ranges are exact: `lower_bound`/`upper_bound`/`postal_prefix` return real
 never a string the pattern would reject. `%` and index use, `outcode()`,
 `is_valid_postal_code()`/`to_postal_code()`, the country lock and binary send/receive all work.
 Separators (a space or hyphen the pattern has) may be left out of the input and are put
-back, and letters are accepted in either case.
+back, and letters are accepted in either case. If they could be put back in more than one
+way the text is refused: with a pattern that has both `A1-2` and `A-12`, `A12` is neither.
 
 * **The country's own letters.** Some countries write the ISO code into the code itself:
   `VG1110` in the British Virgin Islands, `AD500`, `AZ 1000`, `HT6110`. The pattern leaves
@@ -637,6 +646,8 @@ back, and letters are accepted in either case.
 * **It must fit in 48 bits**: at most 2^48 (about 2.8 x 10^14) codes and 40 characters,
   and `add_country_template()` says so if it doesn't. `postal_code_pattern_check()` returns
   the regular expression a pattern means, and says what is wrong with one that is invalid.
+  The pattern itself may be at most 4095 characters long, with groups or optional parts
+  nested at most 30 deep (the longest built-in one is 91 characters).
 * **A pattern is permanent.** Each pattern is a *language* of its country
   (`postal_code_languages`: country, version 1 to 51), and a stored value carries its
   version as its format, so it is always read the way it was written -- exactly as the

@@ -1,5 +1,59 @@
 # Changes
 
+## 2.1.2 (unreleased)
+
+**Upgrading:** install the new files, then `ALTER EXTENSION postcode UPDATE;` in each database, then reconnect. Nothing stored changes.
+
+* **A very deep or very long pattern could crash the server**, for any user able to call `postal_code_pattern_check()` and the other
+  functions that take a pattern. Optional parts in a template may now be nested at most 30 deep, as groups in a regular expression
+  already were, and every function that takes a pattern refuses one longer than 4095 characters. No pattern that could be stored before
+  is refused now.
+* **`%` and `postal_prefix()` with a constant fragment ignored the usual tidying of input**, so `pc % 'US-90210 '` (a trailing space)
+  left out the ZIP+4 codes that the same text in a column matched. Both now give the column's answer.
+* **Some short patterns ran for minutes or hours and could not be cancelled**, by `statement_timeout`, `pg_cancel_backend()` or
+  `pg_terminate_backend()`. Compiling and checking a pattern now stop when told to, and the work is limited: a pattern that repeats
+  something empty millions of times is refused as too large, and the check that named parts are unambiguous falls back to looking at a
+  sample of the codes, and says so, when an exact answer would take too long.
+* **Only the extension's owner and superusers could use `postal_code`**: for anyone else even `'US-90210'::postal_code` was "permission
+  denied". Everyone may now read the extension's tables and views. Changing them still takes privileges of its own.
+* **Equality joins could be extremely slow.** `=` on `postcode`, `postal_code` and `dps` could not be used for a hash or merge join, so
+  a join with no index to use compared every pair of rows: two tables of 36,000 postcodes took over 25 seconds, and now take
+  milliseconds. Hash aggregation, hash indexes and hash partitioning work too.
+* **Queries that used the types never ran in parallel**, because no function was marked as safe to. All are now, but the ones that change
+  the formats.
+* **Restoring a dump could lose rows.** `is_valid_postal_code()` and `prefix_of(postal_code, text)` failed when the extension's schema was
+  not on the `search_path`, as it is not during `pg_restore`, so a table with one in a `CHECK` came back empty (with an error).
+* **Text that could be two codes was read as one of them.** With a pattern that has both `A1-2` and `A-12`, `A12` was taken as `A-12`.
+  It is refused now, as input and as a fragment. No built-in pattern has such codes.
+* **Binary input accepted UK codes that do not exist**, such as `AB1 :AA`, which could then not be loaded back as text, and `postal_code`
+  accepted countries that are not two letters. Both are errors now. `range_upper()` could return such a code too
+  (`range_upper('SW1A 1ZZ')` was `SW1A 1Z[`): it is now always the next real postcode, here `SW1A 2AA`. Only after the last area, GX, is
+  there none: that bound prints as `?0 0AA`, where it was an error to print it, or to `EXPLAIN` a query with `% 'GX'`. If a table holds
+  such a code from before, it is still shown, with a `?` for what is wrong.
+* **A class such as `[^A]` in a pattern included the lower-case letters**, making codes that could not be read back. In a new pattern it
+  no longer does, and is stored as `[^a-zA]`; a range that takes them in, such as `[!-~]`, is refused. Patterns already stored keep their
+  meaning, because the values stored with them depend on it. To correct one, give its pattern to `add_country_template()` again: values
+  entered from then on use the new one. No built-in pattern has such a class.
+* **`%` evaluated its left-hand side twice** with a constant fragment, which matters if that is a volatile function.
+* **`%` did not use an index** if the extension's schema was not on the `search_path`.
+* **Moving the extension to another schema, or renaming its schema, broke sessions that had used `postal_code`** until they reconnected.
+* `add_country_template()`, `add_country_format()` and `remove_country_format()` work without the extension's schema on the `search_path`.
+* Creating or dropping any table, even a temporary one, made a session compile its patterns again. Only the extension's own now do.
+* A pattern that ends in an escaped backslash and then `$` or the closing `/` was refused.
+* Country names in `postal_code_world` ended in a line break.
+
+Also changed:
+
+* **The UK `postcode` type accepts a full postcode with its spaces in the wrong place**, as `postal_code` already did: `M123 AA` is
+  `M12 3AA` and `SW1A1 AA` is `SW1A 1AA`. These were errors before (and `postcode_validate()` said false). Text that was accepted
+  before means what it did, and fragments for `%` are read as before unless they are a full postcode.
+* **`postal_code` refuses a UK code cut short after the sector**, such as `GB-M1 2`. It was stored as the district `GB-M12`, but could as
+  well be the start of a postcode in M1. `GB-M12` and `GB-M 12` are still that district, and as a fragment for `%` or `postal_prefix()`
+  `GB-M1 2` is still the sector. Values already stored are not changed, so districts read this way before will still be there.
+* **`postal_code` refuses a UK district with a leading zero**, such as `GB-M05`, as it already refused `GB-M05 1AA`. As a fragment it now
+  matches nothing, for `postcode` too. A value stored before is still shown, but **a dump that contains one will not load**, so look for them
+  before upgrading: `SELECT ... WHERE pc::text ~ '^(GB|GG|IM|JE)-[A-Z]+0[0-9]$'`.
+
 ## 2.1.1
 
 The extension is unchanged from 2.1.0 (the same `postcode--2.1.0.sql`, nothing to upgrade). This release corrects the credits and the

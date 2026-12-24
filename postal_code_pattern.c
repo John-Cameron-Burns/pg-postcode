@@ -26,6 +26,15 @@ static bool fail (char *err, size_t errlen, const char *fmt, ...) {
    return false;
 }
 
+static bool too_long (char *err, size_t errlen) {
+   return fail(err, errlen, "a pattern may be at most %d characters long", PC_PAT_MAX_PATTERN);
+}
+
+static pc_stop_fn stop_fn = NULL;
+void pc_pattern_set_stop (pc_stop_fn fn) { stop_fn = fn; }
+static inline bool stopped (void) { return stop_fn && stop_fn(); }
+#define STOP_EVERY(n) (((n) & 4095) == 0 && stopped())          // for a loop that counts its steps in n
+
 // ---- templates -> regular expressions ------------------------------------------------------------------
 //   N  \d     A  [A-Z]     X  [0-9A-Z]     ' ' and '-' themselves     [ ... ]  ( ... )?   (nesting allowed)
 
@@ -34,6 +43,7 @@ static bool fail (char *err, size_t errlen, const char *fmt, ...) {
 typedef struct { char t[MAXRE]; int rep; } tok;
 
 static bool tr_seq (const char **pp, char *out, size_t cap, int depth, char *err, size_t errlen) {
+   if (depth > PC_PAT_MAX_NEST) return fail(err, errlen, "optional parts are nested too deeply");
    tok *toks = malloc(sizeof(tok) * 64);
    int nt = 0;
    if (!toks) return fail(err, errlen, "out of memory");
@@ -90,17 +100,64 @@ static bool tr_seq (const char **pp, char *out, size_t cap, int depth, char *err
    return ok;
 }
 
+// Whether s[i] is escaped, by an odd number of backslashes before it.
+static bool escaped (const char *s, int i) {
+   int n = 0;
+   while (i > n && s[i - n - 1] == '\\') n++;
+   return n % 2 == 1;
+}
+
+// A negated class would take in the lower-case letters, which no code has, so new patterns say that it does not:
+// [^A] becomes [^a-zA]. That is done here, to the text that is stored, and not in what [^A] means to the compiler,
+// because a pattern stored before 2.1.2 numbers its codes with those letters counted. A range that takes them in,
+// such as [!-~], is refused. Anything else that is wrong is left for the compiler to report.
+static bool leave_out_lower (const char *in, size_t n, char *regex, size_t regexlen, char *err, size_t errlen) {
+   char out[2 * PC_PAT_MAX_PATTERN + 8];                        // the shortest negated class, [^A], grows from 4 to 7
+   size_t o = 0;
+   for (size_t i = 0; i < n; i++) {
+      out[o++] = in[i];
+      if (in[i] == '\\' && i + 1 < n) { out[o++] = in[++i]; continue; }
+      if (in[i] != '[') continue;
+
+      bool negated = i + 1 < n && in[i + 1] == '^';
+      if (negated) {
+         out[o++] = in[++i];
+         if (i + 1 < n && in[i + 1] != ']' && !(n - i > 3 && memcmp(in + i + 1, "a-z", 3) == 0)) {
+            memcpy(out + o, "a-z", 3);
+            o += 3;
+         }
+      }
+      while (i + 1 < n && in[i + 1] != ']') {                   // a character, an escape or a range at a time
+         int end[2] = { 0, 0 };
+         for (int k = 0; k < 2 && i + 1 < n; k++) {
+            bool esc = in[i + 1] == '\\' && i + 2 < n;
+            if (esc) out[o++] = in[++i];
+            out[o++] = in[++i];
+            end[k] = (unsigned char) in[i];
+            if (k == 0) {
+               if ((esc && in[i] == 'd') || i + 2 >= n || in[i + 1] != '-' || in[i + 2] == ']') break;
+               out[o++] = in[++i];                              // the hyphen of a range
+            }
+         }
+         if (!negated && end[0] < 'a' && end[1] > 'z')
+            return fail(err, errlen, "the range %c-%c takes in the lower-case letters, which are never used: write it as two", end[0], end[1]);
+      }
+   }
+   if (o >= regexlen) return too_long(err, errlen);
+   memcpy(regex, out, o);
+   regex[o] = '\0';
+   return true;
+}
+
 bool pc_pattern_resolve (const char *spec, char *regex, size_t regexlen, char *err, size_t errlen) {
    if (!spec || !*spec) return fail(err, errlen, "a pattern cannot be empty");
    size_t n = strlen(spec);
+   if (n > PC_PAT_MAX_PATTERN + 2) return too_long(err, errlen);        // + 2: the slashes
 
    if (spec[0] == '/') {
-      if (n < 3 || spec[n - 1] != '/' || (n >= 2 && spec[n - 2] == '\\' && (n < 3 || spec[n - 3] != '\\')))
+      if (n < 3 || spec[n - 1] != '/' || escaped(spec, (int) n - 1))
          return fail(err, errlen, "a regular expression is written between slashes: /\\d{5}/");
-      if (n - 2 >= regexlen) return fail(err, errlen, "pattern is too long");
-      memcpy(regex, spec + 1, n - 2);
-      regex[n - 2] = '\0';
-      return true;
+      return leave_out_lower(spec + 1, n - 2, regex, regexlen, err, errlen);
    }
 
    if (spec[0] == 'C' && spec[1] == 'C')
@@ -184,6 +241,12 @@ static int parse_class (parser *ps) {                          // after '['
    bool negate = false;
    if (peek(ps) == '^') { negate = true; ps->pos++; }
    bool any = false;
+   // the only way lower case can be written: leaving all of it out (see leave_out_lower())
+   if (negate && ps->end - ps->pos >= 3 && memcmp(ps->s + ps->pos, "a-z", 3) == 0) {
+      for (int c = 'a'; c <= 'z'; c++) set_add(&s, c - PC_PAT_FIRST);
+      ps->pos += 3;
+      any = true;
+   }
 
    while (peek(ps) != ']') {
       if (peek(ps) < 0) return perr(ps, "missing \"]\"");
@@ -373,7 +436,7 @@ static int parse_cat (parser *ps, int depth) {
 }
 
 static int parse_alt (parser *ps, int depth) {
-   if (depth > 30) return perr(ps, "groups are nested too deeply");
+   if (depth > PC_PAT_MAX_NEST) return perr(ps, "groups are nested too deeply");
    int left = parse_cat(ps, depth);
    if (left < 0) return -1;
    while (peek(ps) == '|') {
@@ -391,9 +454,10 @@ static int parse_alt (parser *ps, int depth) {
 typedef struct { int8_t kind; int set, out, out1; } nstate;        // kind 0: a character; 1: either of two; 2: match;
                                                                    // 3, 4: a named part (index in set) starts / ends -- no input consumed
 
-typedef struct { nstate *st; int n, cap; bool failed; } nfa;
+typedef struct { nstate *st; int n, cap; bool failed; long steps; } nfa;
 
 #define MAX_NFA 60000
+#define MAX_BUILD_STEPS 5000000        // repeats of something that matches nothing take steps but make no states
 
 static int nnew (nfa *f, int kind, int set, int out, int out1) {
    if (f->n >= MAX_NFA) { f->failed = true; return 0; }
@@ -412,6 +476,7 @@ static int nnew (nfa *f, int kind, int set, int out, int out1) {
 
 // Builds, from the end: the fragment for `n` that continues to `next`. Returns its first state.
 static int build (nfa *f, const node *nodes, int n, int next) {
+   if (++f->steps > MAX_BUILD_STEPS || STOP_EVERY(f->steps)) f->failed = true;
    if (f->failed) return 0;
    const node *nd = &nodes[n];
    switch (nd->kind) {
@@ -422,11 +487,11 @@ static int build (nfa *f, const node *nodes, int n, int next) {
    case N_CAP:   { int cl = nnew(f, 4, nd->set, next, -1); int ch = build(f, nodes, nd->a, cl); return nnew(f, 3, nd->set, ch, -1); }
    case N_REP:   {
       int cur = next;
-      for (int i = 0; i < nd->max - nd->min; i++) {                // the optional copies, innermost first
+      for (int i = 0; i < nd->max - nd->min && !f->failed; i++) {  // the optional copies, innermost first
          int inner = build(f, nodes, nd->a, cur);
          cur = nnew(f, 1, 0, inner, next);
       }
-      for (int i = 0; i < nd->min; i++) cur = build(f, nodes, nd->a, cur);
+      for (int i = 0; i < nd->min && !f->failed; i++) cur = build(f, nodes, nd->a, cur);
       return cur;
    }
    }
@@ -508,13 +573,14 @@ static bool count_states (int s, int ns, const int16_t *next, const uint8_t *acc
 }
 
 pc_pattern *pc_pattern_compile (const char *regex, pc_alloc_fn alloc, char *err, size_t errlen) {
+   if (strlen(regex) > PC_PAT_MAX_PATTERN) { too_long(err, errlen); return NULL; }
    parser ps;
    memset(&ps, 0, sizeof ps);
    ps.s = regex; ps.err = err; ps.errlen = errlen;
    ps.end = (int) strlen(regex);
    if (ps.end == 0) { fail(err, errlen, "a pattern cannot be empty"); return NULL; }
    if (regex[0] == '^') ps.pos = 1;
-   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && (ps.end < 2 || regex[ps.end - 2] != '\\')) ps.end--;
+   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && !escaped(regex, ps.end - 1)) ps.end--;
 
    pc_pattern *result = NULL;
    nfa f;
@@ -562,6 +628,7 @@ pc_pattern *pc_pattern_compile (const char *regex, pc_alloc_fn alloc, char *err,
       const int *ks = key;
       for (int i = 0; i < nks; i++) if (f.st[ks[i]].kind == 2) acc[s] = 1;
       for (int c = 0; c < NCH && !bad; c++) {
+         if (stopped()) { fail(err, errlen, "interrupted"); goto done; }
          int nt = 0;
          cc.curstamp++;
          for (int i = 0; i < nks; i++) {
@@ -659,7 +726,9 @@ static inline int upcase (int c) { return (c >= 'a' && c <= 'z') ? c - 32 : c; }
 
 // Walks text through the automaton, putting back a space or hyphen the pattern wants and the text left out.
 // Returns the final state (or -1), and in *rank the number of codes that sort before the text's first code.
-static int walk (const pc_pattern *p, const char *text, uint64_t *rank) {
+// *restored says whether a separator was put back; if so, the caller must check that there was only one way to do it.
+static int walk (const pc_pattern *p, const char *text, uint64_t *rank, bool *restored) {
+   *restored = false;
    int s = 0;
    uint64_t r = 0;
    for (const char *t = text; *t; t++) {
@@ -677,7 +746,7 @@ static int walk (const pc_pattern *p, const char *text, uint64_t *rank) {
                r += p->accept[s] + p->before[(size_t) s * (NCH + 1) + (sep - PC_PAT_FIRST)];
                s = u;
                nx = p->next[(size_t) s * NCH + ci];
-               found = true;
+               found = *restored = true;
             }
          }
          if (!found) return -1;
@@ -689,11 +758,45 @@ static int walk (const pc_pattern *p, const char *text, uint64_t *rank) {
    return s;
 }
 
+// Whether separators can be put back into text in two or more ways: "A12" could be A1-2 or A-12 if the pattern has both.
+// whole: only ways that make a complete code count; otherwise, any that start one. Follows every way at once,
+// as the states they lead to and how many (up to two) lead to each.
+static bool several_readings (const pc_pattern *p, const char *text, bool whole) {
+   int16_t st[2][PC_PAT_MAX_STATES], where[PC_PAT_MAX_STATES];
+   uint8_t ways[2][PC_PAT_MAX_STATES];
+   int n = 1, cur = 0;
+   for (int s = 0; s < p->nstates; s++) where[s] = -1;
+   st[0][0] = 0;
+   ways[0][0] = 1;
+   for (const char *t = text; *t && n; t++) {
+      int ci = upcase((unsigned char) *t) - PC_PAT_FIRST, m = 0;
+      if (ci < 0 || ci >= NCH) return false;
+      for (int i = 0; i < n; i++)
+         for (int k = 0; k < 3; k++) {                      // as it is, after a space, after a hyphen
+            int s = st[cur][i];
+            if (k) s = p->next[(size_t) s * NCH + ((k == 1 ? ' ' : '-') - PC_PAT_FIRST)];
+            if (s >= 0) s = p->next[(size_t) s * NCH + ci];
+            if (s < 0) continue;
+            if (where[s] < 0) { where[s] = (int16_t) m; st[!cur][m] = (int16_t) s; ways[!cur][m++] = 0; }
+            uint8_t *w = &ways[!cur][where[s]];
+            *w = (uint8_t) (*w + ways[cur][i] > 1 ? 2 : *w + ways[cur][i]);
+         }
+      cur = !cur;
+      n = m;
+      for (int i = 0; i < n; i++) where[st[cur][i]] = -1;
+   }
+   int total = 0;
+   for (int i = 0; i < n; i++) if (!whole || p->accept[st[cur][i]]) total += ways[cur][i];
+   return total > 1;
+}
+
 bool pc_pattern_parse (const pc_pattern *p, const char *text, uint64_t *rank) {
    if (!text || !*text) return false;
    uint64_t r;
-   int s = walk(p, text, &r);
+   bool restored;
+   int s = walk(p, text, &r, &restored);
    if (s < 0 || !p->accept[s]) return false;
+   if (restored && several_readings(p, text, true)) return false;
    *rank = r;
    return true;
 }
@@ -731,8 +834,10 @@ bool pc_pattern_valid (const pc_pattern *p, uint64_t rank) {
 bool pc_pattern_range (const pc_pattern *p, const char *prefix, uint64_t *lo, uint64_t *hi, bool *unbounded) {
    if (!prefix || !*prefix) return false;
    uint64_t r;
-   int s = walk(p, prefix, &r);
+   bool restored;
+   int s = walk(p, prefix, &r, &restored);
    if (s < 0 || p->count[s] == 0) return false;
+   if (restored && several_readings(p, prefix, false)) return false;
    *lo = r;
    uint64_t end = r + p->count[s];
    *unbounded = end >= p->total;
@@ -768,13 +873,14 @@ struct pc_parts {
 };
 
 pc_parts *pc_parts_compile (const char *regex, pc_alloc_fn alloc, char *err, size_t errlen) {
+   if (strlen(regex) > PC_PAT_MAX_PATTERN) { too_long(err, errlen); return NULL; }
    parser ps;
    memset(&ps, 0, sizeof ps);
    ps.s = regex; ps.err = err; ps.errlen = errlen;
    ps.end = (int) strlen(regex);
    if (ps.end == 0) { fail(err, errlen, "a pattern cannot be empty"); return NULL; }
    if (regex[0] == '^') ps.pos = 1;
-   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && (ps.end < 2 || regex[ps.end - 2] != '\\')) ps.end--;
+   if (ps.end > ps.pos && regex[ps.end - 1] == '$' && !escaped(regex, ps.end - 1)) ps.end--;
 
    pc_parts *result = NULL;
    nfa f;
@@ -822,7 +928,7 @@ typedef struct {
 // Backtracking over the NFA, which already lists the preferred branch first (the first of an alternation,
 // the taken branch of an optional or repeated part). In `all` mode it explores every way to match instead.
 static bool nm (mctx *m, int s, int pos) {
-   if (++m->steps > PARTS_MAX_STEPS) { m->blown = true; return true; }
+   if (++m->steps > PARTS_MAX_STEPS || (m->all && STOP_EVERY(m->steps))) { m->blown = true; return true; }
    const nstate *q = &m->p->st[s];
    switch (q->kind) {
    case 0: {
@@ -875,12 +981,18 @@ int pc_parts_match (const pc_parts *p, const char *text, int *start, int *end) {
    return 1;
 }
 
-int pc_parts_ambiguous (const pc_parts *p, const char *text) {
+static int ambiguous (const pc_parts *p, const char *text, long long *steps) {
    mctx m;
    mctx_init(&m, p, text, true);
    nm(&m, p->start, 0);
+   *steps += m.steps;
    if (m.blown) return -1;
    return m.ambiguous ? 1 : 0;
+}
+
+int pc_parts_ambiguous (const pc_parts *p, const char *text) {
+   long long steps = 0;
+   return ambiguous(p, text, &steps);
 }
 
 void pc_pattern_strip_names (const char *regex, char *out) {
@@ -905,9 +1017,11 @@ void pc_pattern_strip_names (const char *regex, char *out) {
 int pc_parts_check_exhaustive (const pc_parts *p, const pc_pattern *pat, char *msg, size_t msglen) {
    if (pat->total > PC_PARTS_EXHAUSTIVE_MAX) return -1;
    char text[PC_PAT_MAX_LEN + 1];
+   long long steps = 0;
    for (uint64_t r = 0; r < pat->total; r++) {
+      if (steps > PC_PARTS_MAX_STEPS || STOP_EVERY(r)) return -1;
       if (pc_pattern_render(pat, r, text) < 0) continue;
-      int a = pc_parts_ambiguous(p, text);
+      int a = ambiguous(p, text, &steps);
       if (a < 0) { snprintf(msg, msglen, "too complex to split \"%s\"", text); return -1; }
       if (a == 1) { snprintf(msg, msglen, "%s", text); return 1; }
    }
@@ -926,8 +1040,9 @@ typedef struct { gapent *e; int n; } gaplist;
 
 #define GAP_MAX 256
 
-static bool gap_walk (const pc_parts *p, const int *posid, int s, gapent *cur, gaplist *out, bool *toobig, int depth) {
-   if (depth > 4000) { *toobig = true; return false; }
+// Every route is followed, and each optional part met can double their number: hence the limit on steps.
+static bool gap_walk (const pc_parts *p, const int *posid, int s, gapent *cur, gaplist *out, bool *toobig, int depth, long long *steps) {
+   if (depth > 4000 || ++*steps > PC_PARTS_MAX_GAP_STEPS || STOP_EVERY(*steps)) { *toobig = true; return false; }
    const nstate *q = &p->st[s];
    switch (q->kind) {
    case 0: case 2: {
@@ -940,11 +1055,11 @@ static bool gap_walk (const pc_parts *p, const int *posid, int s, gapent *cur, g
       out->e[out->n++] = *cur;
       return true;
    }
-   case 1: return gap_walk(p, posid, q->out, cur, out, toobig, depth + 1) && gap_walk(p, posid, q->out1, cur, out, toobig, depth + 1);
+   case 1: return gap_walk(p, posid, q->out, cur, out, toobig, depth + 1, steps) && gap_walk(p, posid, q->out1, cur, out, toobig, depth + 1, steps);
    case 3: case 4: {
       gapent c = *cur;
       c.m[c.n++] = (unsigned char) (q->set * 2 + (q->kind == 4));
-      return gap_walk(p, posid, q->out, &c, out, toobig, depth + 1);
+      return gap_walk(p, posid, q->out, &c, out, toobig, depth + 1, steps);
    }
    }
    return true;
@@ -977,8 +1092,9 @@ int pc_parts_check_static (const pc_parts *p, char *msg, size_t msglen) {
    if (!gaps || !seen || !parent || !pch || !queue) goto done;
 
    bool toobig = false;
+   long long steps = 0, pairs = 0;
    gapent z; memset(&z, 0, sizeof z);
-   if (!gap_walk(p, posid, p->start, &z, &start, &toobig, 0) || toobig) goto done;
+   if (!gap_walk(p, posid, p->start, &z, &start, &toobig, 0, &steps) || toobig) goto done;
 
    size_t qh = 0, qt = 0;
    int found = -1;
@@ -1006,13 +1122,15 @@ int pc_parts_check_static (const pc_parts *p, char *msg, size_t msglen) {
       if (!gaps[a].e) {
          gapent g0; memset(&g0, 0, sizeof g0);
          gaps[a].n = 0;
-         if (!gap_walk(p, posid, qa->out, &g0, &gaps[a], &toobig, 0) || toobig) goto done;
+         if (!gap_walk(p, posid, qa->out, &g0, &gaps[a], &toobig, 0, &steps) || toobig) goto done;
       }
       if (!gaps[b].e) {
          gapent g0; memset(&g0, 0, sizeof g0);
          gaps[b].n = 0;
-         if (!gap_walk(p, posid, qb->out, &g0, &gaps[b], &toobig, 0) || toobig) goto done;
+         if (!gap_walk(p, posid, qb->out, &g0, &gaps[b], &toobig, 0, &steps) || toobig) goto done;
       }
+      pairs += (long long) gaps[a].n * gaps[b].n;
+      if (pairs > PC_PARTS_MAX_STEPS || stopped()) goto done;
       for (int i = 0; i < gaps[a].n; i++)
          for (int j = 0; j < gaps[b].n; j++) {
             const gapent *x = &gaps[a].e[i], *y = &gaps[b].e[j];
@@ -1051,10 +1169,12 @@ int pc_parts_check (const pc_parts *p, const pc_pattern *pat, char *msg, size_t 
    if (r == 1) return PC_CHECK_AMBIGUOUS;
    uint64_t n = PC_PARTS_SAMPLE, step = pat->total / n ? pat->total / n : 1, done = 0;
    char text[PC_PAT_MAX_LEN + 1];
-   for (uint64_t k = 0, rk = 0; k < n && rk < pat->total; k++, rk += step) {
+   long long steps = 0;
+   for (uint64_t k = 0, rk = 0; k < n && rk < pat->total && steps <= PC_PARTS_MAX_STEPS && !stopped(); k++, rk += step) {
       if (pc_pattern_render(pat, rk, text) < 0) continue;
-      done++;
-      if (pc_parts_ambiguous(p, text) == 1) { snprintf(msg, msglen, "%s", text); return PC_CHECK_AMBIGUOUS; }
+      int a = ambiguous(p, text, &steps);
+      if (a >= 0) done++;                                  // not if it was too complex to tell
+      if (a == 1) { snprintf(msg, msglen, "%s", text); return PC_CHECK_AMBIGUOUS; }
    }
    snprintf(msg, msglen, "checked %llu of %llu codes", (unsigned long long) done, (unsigned long long) pat->total);
    return PC_CHECK_PARTIAL;
@@ -1077,6 +1197,7 @@ bool pc_pattern_same_codes (const pc_pattern *a, const pc_pattern *b) {
    seen[0] |= 1;
    while (qh < qt && same) {
       size_t cell = (size_t) queue[qh++];
+      if (STOP_EVERY(qh)) { same = false; break; }
       int s = (int) (cell / (size_t) b->nstates), t = (int) (cell % (size_t) b->nstates);
       if (a->accept[s] != b->accept[t]) { same = false; break; }
       for (int c = 0; c < NCH; c++) {

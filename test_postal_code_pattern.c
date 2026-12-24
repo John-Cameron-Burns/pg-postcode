@@ -270,7 +270,58 @@ static void expect_words (const char *spec, const char *words) {          // com
    free(p);
 }
 
+// Negated classes leave out the lower-case letters in a new pattern, but keep their old meaning, and so their old
+// numbering, in one that is already stored. And an escaped backslash does not escape what follows it.
+static void test_classes (void) {
+   char err[200], re[200];
+   const struct { const char *spec, *regex; int size; } ok[] = {
+      { "/[^A]/", "[^a-zA]", 68 },       { "/[^a-zA]/", "[^a-zA]", 68 },     { "/[^-A]/", "[^a-z-A]", 67 },
+      { "/[^--\\/]/", "[^a-z--\\/]", 66 }, { "/[^\\d]/", "[^a-z\\d]", 59 },    { "/[^\\]]/", "[^a-z\\]]", 68 },
+      { "/\\[^{0,1}/", NULL, 0 },          { "/[A-Z]/", "[A-Z]", 26 },        { "/[!-`{-~]/", "[!-`{-~]", 68 },
+      { "/[A^]/", "[A^]", 2 },            { "/A\\\\/", "A\\\\", 1 },          { "/A\\\\$/", "A\\\\$", 1 },
+      { "/[^]/", NULL, 0 },               { "/[^a]/", NULL, 0 },             { "/[^A/", NULL, 0 },
+      { "/[!-~]/", NULL, 0 },             { "/[\\!-\\~]/", NULL, 0 },         { "/[a-z]/", NULL, 0 },
+      { "/A\\/", NULL, 0 },               { "/A\\\\\\/", NULL, 0 },
+   };
+   for (size_t i = 0; i < sizeof ok / sizeof *ok; i++) {
+      pc_pattern *p = compile_spec(ok[i].spec, err, sizeof err);
+      CHECK((p != NULL) == (ok[i].regex != NULL));
+      if (p && ok[i].regex) {
+         CHECK(pc_pattern_resolve(ok[i].spec, re, sizeof re, err, sizeof err) && strcmp(re, ok[i].regex) == 0);
+         CHECK((int) p->total == ok[i].size);
+         char b[64];
+         uint64_t back;
+         for (uint64_t r = 0; r < p->total; r++)
+            CHECK(pc_pattern_render(p, r, b) > 0 && pc_pattern_parse(p, b, &back) && back == r);
+      }
+      free(p);
+   }
+   pc_pattern *old = pc_pattern_compile("[^A]", malloc, err, sizeof err);
+   CHECK(old && old->total == 94);
+   free(old);
+}
+
+// Text without its separators, when they could go back in more than one way, is refused rather than guessed at.
+static void test_readings (void) {
+   char err[200];
+   uint64_t r, lo, hi;
+   bool unb;
+   pc_pattern *p = compile_spec("/A1-2|A-12|B1 2|B1-2|C12|C1-2|D1-2|D1-23|E-1|E1-2-3/", err, sizeof err);
+   CHECK(p != NULL);
+   if (!p) return;
+   const char *yes[] = { "A1-2", "A-12", "B1 2", "B1-2", "C12", "C1-2", "D12", "D123", "E123", "E1-23", "E12-3" };
+   const char *no[]  = { "A12", "a12", "B12", "E1", "E12", "A1", "A1-23" };
+   for (size_t i = 0; i < sizeof yes / sizeof *yes; i++) CHECK(pc_pattern_parse(p, yes[i], &r));
+   for (size_t i = 0; i < sizeof no / sizeof *no; i++) CHECK(!pc_pattern_parse(p, no[i], &r));
+   CHECK(!pc_pattern_range(p, "A12", &lo, &hi, &unb) && !pc_pattern_range(p, "B12", &lo, &hi, &unb));
+   CHECK(pc_pattern_range(p, "A1", &lo, &hi, &unb) && hi == lo + 1);       // as it stands, the start of A1-2 only
+   CHECK(pc_pattern_range(p, "D12", &lo, &hi, &unb) && hi == lo + 2);
+   free(p);
+}
+
 int main (void) {
+   test_readings();
+   test_classes();
    // ---- small, hand-checked
    expect_words("/A|B/", "A,B");
    expect_words("/(A|B)C?/", "A,AC,B,BC");
@@ -323,6 +374,25 @@ int main (void) {
    expect_error("nn", "template is made of");
    expect_error("CCNNNN", "no longer needed");
    expect_error("N?N", "template is made of");
+
+   // ---- too deep or too long is an error, not a stack overflow
+   {
+      enum { BIG = 1000000 };
+      char *big = malloc(BIG + 1), err[200];
+      memset(big, '[', BIG); big[BIG] = '\0';
+      expect_error(big, "at most 4095");
+      big[4000] = '\0';
+      expect_error(big, "nested too deeply");
+      memset(big, '?', BIG); big[0] = 'A';
+      CHECK(pc_pattern_compile(big, xalloc, err, sizeof err) == NULL && strstr(err, "at most 4095"));
+      for (int i = 0; i < BIG; i++) big[i] = i % 2 ? '|' : 'A';
+      big[BIG - 1] = '\0';
+      CHECK(pc_pattern_compile(big, xalloc, err, sizeof err) == NULL && strstr(err, "at most 4095"));
+      memset(big, '?', PC_PAT_MAX_PATTERN); big[0] = 'A'; big[PC_PAT_MAX_PATTERN - 1] = 'B'; big[PC_PAT_MAX_PATTERN] = '\0';
+      pc_pattern *p = pc_pattern_compile(big, xalloc, err, sizeof err);      // the longest allowed: B or AB
+      CHECK(p != NULL && p->total == 2);
+      free(big);
+   }
 
    // ---- brute force over real shapes
    static const pat pats[] = {

@@ -1,0 +1,43 @@
+-- pg_restore runs with an empty search_path, so nothing it runs may depend on finding the extension's functions by bare
+-- name. Two did: a table with is_valid_postal_code() in a CHECK came back from a dump with no rows.
+CREATE TABLE feed (raw text CHECK (is_valid_postal_code(raw)), pc postal_code);
+CREATE MATERIALIZED VIEW areas AS SELECT prefix_of(pc, 'district') AS r, part(pc, 'area') AS a, parts(pc) AS p FROM feed;
+SELECT set_config('search_path', '', false);
+ set_config 
+------------
+ 
+(1 row)
+
+COPY public.feed FROM stdin;
+COPY public.feed FROM stdin;
+ERROR:  new row for relation "feed" violates check constraint "feed_raw_check"
+DETAIL:  Failing row contains (US-9021, null).
+CONTEXT:  COPY feed, line 1: "US-9021	\N"
+REFRESH MATERIALIZED VIEW public.areas;
+SELECT * FROM public.areas ORDER BY a;
+         r         | a  |                               p                               
+-------------------+----+---------------------------------------------------------------
+ [GB-M1,GB-M10)    | M  | {"area": "M", "walk": "AA", "sector": "1", "district": "1"}
+ [GB-SW1A,GB-SW1B) | SW | {"area": "SW", "walk": "AA", "sector": "1", "district": "1A"}
+(2 rows)
+
+SELECT public.is_valid_postal_code('90210', 'US'), public.is_valid_postal_code(NULL), public.to_postal_code('90210', 'US');
+ is_valid_postal_code | is_valid_postal_code | to_postal_code 
+----------------------+----------------------+----------------
+ t                    |                      | US-90210
+(1 row)
+
+RESET search_path;
+DROP MATERIALIZED VIEW areas;
+DROP TABLE feed;
+-- and it still follows the extension to another schema
+BEGIN;
+CREATE SCHEMA elsewhere;
+ALTER EXTENSION postcode SET SCHEMA elsewhere;
+SELECT pg_get_functiondef('elsewhere.is_valid_postal_code'::regproc) LIKE '%elsewhere.to_postal_code%' AS follows;
+ follows 
+---------
+ t
+(1 row)
+
+ROLLBACK;

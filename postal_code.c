@@ -6,9 +6,11 @@
 #include <varatt.h>      // split out of postgres.h in PostgreSQL 16
 #endif
 #include <fmgr.h>
+#include <common/hashfn.h>
 #include <utils/builtins.h>
 #include <libpq/pqformat.h>
 #include <access/htup_details.h>
+#include <access/stratnum.h>
 #include <catalog/namespace.h>
 #include <catalog/pg_type.h>
 #include <utils/array.h>
@@ -18,6 +20,7 @@
 #include <nodes/nodeFuncs.h>
 #include <nodes/pathnodes.h>
 #include <nodes/supportnodes.h>
+#include <optimizer/optimizer.h>  // contain_volatile_functions()
 #include <utils/inval.h>
 #include <utils/lsyscache.h>
 #include <utils/rangetypes.h>
@@ -31,6 +34,7 @@
 #include "postal_code.h"
 #include "postal_code_fmt.h"
 #include <mb/pg_wchar.h>
+#include <miscadmin.h>    // CHECK_FOR_INTERRUPTS()
 
 #include "postal_code_country.h"
 #include "postal_code_lang.h"
@@ -64,6 +68,8 @@ Datum postal_code_lt       (PG_FUNCTION_ARGS);
 Datum postal_code_gt       (PG_FUNCTION_ARGS);
 Datum postal_code_lte      (PG_FUNCTION_ARGS);
 Datum postal_code_gte      (PG_FUNCTION_ARGS);
+Datum postal_code_hash     (PG_FUNCTION_ARGS);
+Datum postal_code_hash_extended (PG_FUNCTION_ARGS);
 Datum postal_code_from_parts (PG_FUNCTION_ARGS);
 Datum postal_code_lenient  (PG_FUNCTION_ARGS);
 Datum postal_code_lower_bound (PG_FUNCTION_ARGS);
@@ -244,7 +250,18 @@ static bool fmt_parse_one (const fmt_impl *f, const char *text, uint64_t *payloa
    if (f->enc) return f->enc->parse(text, false, payload) && f->enc->valid(*payload);
    return pc_pattern_parse(f->pat, text, payload);
 }
+// "M1 2" is ambiguous: a postcode in M1 cut short, or the district M12 with a stray space. So where a UK code ends in
+// a digit standing apart from another digit, the separator is not dropped to make a longer district of the two.
+static bool uk_cut_short (const char *text) {
+   size_t n = strlen(text);
+   if (n < 3 || text[n - 1] < '0' || text[n - 1] > '9') return false;
+   size_t k = n - 1;
+   while (k > 0 && strchr(" -.", text[k - 1])) k--;
+   return k < n - 1 && k > 0 && text[k - 1] >= '0' && text[k - 1] <= '9';
+}
+
 static bool fmt_parse_valid (const fmt_impl *f, const char iso2[2], const char *text, uint64_t *payload) {
+   if (f->enc == &pc_gb_encoder && uk_cut_short(text)) return false;
    const char *forms[MAX_FORMS];
    int n = variant_forms(text, iso2, forms);
    for (int i = 0; i < n; i++)
@@ -489,13 +506,13 @@ Datum postal_code_recv (PG_FUNCTION_ARGS) {
 
    pc_format fmt = (pc_format) GET_FORMAT(pc);
    uint16_t country = (uint16_t) GET_COUNTRY(pc);
-   bool end_bound = fmt == PC_FMT_END && GET_PAYLOAD(pc) == 0 &&
-                    (country >> PC_LETTER_BITS) < 26 && (country & ((1 << PC_LETTER_BITS) - 1)) < 26;
+   bool letters = (country >> PC_LETTER_BITS) < 26 && (country & ((1 << PC_LETTER_BITS) - 1)) < 26;
+   bool end_bound = fmt == PC_FMT_END && GET_PAYLOAD(pc) == 0;
    char iso2[2];
    pc_unpack_country(country, iso2);
    fmt_impl f;
-   if (!end_bound &&
-       (!fmt_resolve(fmt, iso2, &f) || ! fmt_valid(&f, GET_PAYLOAD(pc))))
+   if (!letters ||
+       (!end_bound && (!fmt_resolve(fmt, iso2, &f) || ! fmt_valid(&f, GET_PAYLOAD(pc)))))
       ereport(ERROR, (errcode(ERRCODE_INVALID_BINARY_REPRESENTATION),
                       errmsg (_("received binary data is invalid for type postal_code")),
                       errhint(_("server binary format version is %s"), STR(EXTVERSION))));
@@ -555,6 +572,20 @@ Datum postal_code_lte (PG_FUNCTION_ARGS) {
 PG_FUNCTION_INFO_V1(postal_code_gte);
 Datum postal_code_gte (PG_FUNCTION_ARGS) {
    PG_RETURN_BOOL(PG_GETARG_POSTAL_CODE(0) >= PG_GETARG_POSTAL_CODE(1));
+}
+
+
+// For hash joins, hash aggregation and hash partitioning (the extended form, which takes a seed).
+PG_FUNCTION_INFO_V1(postal_code_hash);
+Datum postal_code_hash (PG_FUNCTION_ARGS) {
+   postal_code pc = PG_GETARG_POSTAL_CODE(0);
+   return hash_any((unsigned char *) &pc, sizeof pc);
+}
+
+PG_FUNCTION_INFO_V1(postal_code_hash_extended);
+Datum postal_code_hash_extended (PG_FUNCTION_ARGS) {
+   postal_code pc = PG_GETARG_POSTAL_CODE(0);
+   return hash_any_extended((unsigned char *) &pc, sizeof pc, (uint64) PG_GETARG_INT64(1));
 }
 
 
@@ -884,7 +915,8 @@ static bool plan_fragment (SupportRequestSimplify *req, Node *fragexpr, Oid func
 
    char iso2[2];
    pc_format fmt;
-   if (! fragment_range_try(TextDatumGetCString(((Const *) fragexpr)->constvalue), iso2, &fmt, lo_pc, hi_pc))
+   // tidy() as the run-time functions do, or a constant would mean something else than the same text in a column
+   if (! fragment_range_try(tidy(TextDatumGetCString(((Const *) fragexpr)->constvalue)), iso2, &fmt, lo_pc, hi_pc))
       return false;
 
    req->root->glob->relationOids = lappend_oid(req->root->glob->relationOids, relid);
@@ -962,12 +994,15 @@ Datum postal_code_partial_support (PG_FUNCTION_ARGS) {
    Node *colexpr  = (Node *) linitial(fcall->args);
    Node *fragexpr = (Node *) lsecond(fcall->args);
 
+   // the rewrite has the left-hand side twice, so it must not matter how often it is evaluated
+   if (contain_volatile_functions(colexpr)) PG_RETURN_POINTER(NULL);
+
    postal_code lo, hi;
    if (! plan_fragment(req, fragexpr, fcall->funcid, &lo, &hi)) PG_RETURN_POINTER(NULL);
 
    Oid typ = exprType(colexpr);
-   Oid geOid = OpernameGetOprid(list_make1(makeString(">=")), typ, typ);
-   Oid ltOid = OpernameGetOprid(list_make1(makeString("<")),  typ, typ);
+   Oid geOid = pc_btree_operator(typ, BTGreaterEqualStrategyNumber);
+   Oid ltOid = pc_btree_operator(typ, BTLessStrategyNumber);
    if (!OidIsValid(geOid) || !OidIsValid(ltOid)) PG_RETURN_POINTER(NULL);
 
    Const *loConst = makeConst(typ, -1, InvalidOid, sizeof(int64), Int64GetDatum((int64) lo), false, FLOAT8PASSBYVAL);
@@ -1006,6 +1041,7 @@ static pc_pattern *compile_spec (const char *spec, char *regex, size_t regexlen)
                       errmsg (_("invalid postal code pattern \"%s\": %s"), spec, err),
                       errhint(_("a template (N digit, A letter, X either, [ ] optional: \"NNNNN[-NNNN]\") or a regular expression between slashes (\"/\\d{5}(-\\d{4})?/\")"))));
    pc_pattern *p = pc_pattern_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!p)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE),
                       errmsg (_("invalid postal code pattern \"%s\": %s"), spec, err)));
@@ -1016,7 +1052,7 @@ PG_FUNCTION_INFO_V1(postal_code_pattern_check);
 
 Datum postal_code_pattern_check (PG_FUNCTION_ARGS) {
    char *spec = text_to_cstring(PG_GETARG_TEXT_PP(0));
-   char regex[4096];
+   char regex[PC_PAT_MAX_PATTERN + 1];
    compile_spec(spec, regex, sizeof regex);
    PG_RETURN_TEXT_P(cstring_to_text(regex));
 }
@@ -1026,7 +1062,7 @@ PG_FUNCTION_INFO_V1(postal_code_pattern_size);
 
 Datum postal_code_pattern_size (PG_FUNCTION_ARGS) {
    char *spec = text_to_cstring(PG_GETARG_TEXT_PP(0));
-   char regex[4096];
+   char regex[PC_PAT_MAX_PATTERN + 1];
    pc_pattern *p = compile_spec(spec, regex, sizeof regex);
    PG_RETURN_INT64((int64) p->total);
 }
@@ -1189,6 +1225,7 @@ Datum postal_code_pattern_part_names (PG_FUNCTION_ARGS) {
    char *regex = text_to_cstring(PG_GETARG_TEXT_PP(0));
    char err[200];
    pc_parts *parts = pc_parts_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!parts)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", regex, err)));
    int n = pc_parts_count(parts);
@@ -1206,10 +1243,14 @@ Datum postal_code_same_codes (PG_FUNCTION_ARGS) {
    char *rb = text_to_cstring(PG_GETARG_TEXT_PP(1));
    char err[200];
    pc_pattern *a = pc_pattern_compile(ra, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!a) ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", ra, err)));
    pc_pattern *b = pc_pattern_compile(rb, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!b) ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", rb, err)));
-   PG_RETURN_BOOL(pc_pattern_same_codes(a, b));
+   bool same = pc_pattern_same_codes(a, b);
+   CHECK_FOR_INTERRUPTS();
+   PG_RETURN_BOOL(same);
 }
 
 // Run when a pattern with named parts is defined. An error if some code could be split into its parts in
@@ -1220,13 +1261,16 @@ Datum postal_code_parts_check (PG_FUNCTION_ARGS) {
    char *regex = text_to_cstring(PG_GETARG_TEXT_PP(0));
    char err[200], msg[300];
    pc_parts *parts = pc_parts_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!parts)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", regex, err)));
    if (pc_parts_count(parts) == 0) PG_RETURN_NULL();
    pc_pattern *pat = pc_pattern_compile(regex, palloc, err, sizeof err);
+   CHECK_FOR_INTERRUPTS();
    if (!pat)
       ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("invalid postal code pattern \"%s\": %s", regex, err)));
    int verdict = pc_parts_check(parts, pat, msg, sizeof msg);
+   CHECK_FOR_INTERRUPTS();
    if (verdict == PC_CHECK_UNAMBIGUOUS) PG_RETURN_NULL();
    if (verdict == PC_CHECK_PARTIAL)
       PG_RETURN_TEXT_P(cstring_to_text(psprintf("the named parts could only be checked for ambiguity in part: %s", msg)));

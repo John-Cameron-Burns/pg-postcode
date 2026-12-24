@@ -1,0 +1,97 @@
+-- An ordinary user, with no privileges but those everyone has, can use both types. postal_code looks its formats up in
+-- tables with the user's own privileges, and once nobody but the owner could read them.
+\set VERBOSITY terse
+CREATE ROLE regress_postcode_user;
+CREATE TABLE permissions_test (pc postal_code, us postal_code('US'), uk postcode);
+GRANT SELECT, INSERT ON permissions_test TO regress_postcode_user;
+SET ROLE regress_postcode_user;
+-- a compiled format, a pattern, and a country of neither
+INSERT INTO permissions_test VALUES ('GB-SW1A 1AA', 'US-90210-1234', 'SW1A 1AA'), ('NL-1012 AB', 'US-90210', 'M1 2AA');
+SELECT * FROM permissions_test ORDER BY pc;
+     pc      |      us       |    uk    
+-------------+---------------+----------
+ GB-SW1A 1AA | US-90210-1234 | SW1A 1AA
+ NL-1012 AB  | US-90210      | M1 2AA
+(2 rows)
+
+SELECT 'ZZ-123'::postal_code;
+ERROR:  "ZZ" is not a supported country code at character 8
+SELECT postal_code('2226', 'LU') AS built, to_postal_code('US-9021') AS lenient, is_valid_postal_code('PL-00-950') AS valid;
+   built   | lenient | valid 
+-----------+---------+-------
+ LU-L-2226 |         | t
+(1 row)
+
+-- searching, with a constant and with a column
+SELECT pc FROM permissions_test WHERE pc % 'NL-1012';
+     pc     
+------------
+ NL-1012 AB
+(1 row)
+
+SELECT pc FROM permissions_test, (VALUES ('GB-SW1A')) v(f) WHERE pc <@ postal_prefix(f);
+     pc      
+-------------
+ GB-SW1A 1AA
+(1 row)
+
+SELECT outcode(pc) FROM permissions_test ORDER BY pc;
+ outcode 
+---------
+ GB-SW1A
+ NL-1012
+(2 rows)
+
+-- parts
+SELECT part(pc, 'area') AS area, parts(pc), prefix_of(pc, 'district') FROM permissions_test WHERE pc % 'GB-SW';
+ area |                             parts                             |     prefix_of     
+------+---------------------------------------------------------------+-------------------
+ SW   | {"area": "SW", "walk": "AA", "sector": "1", "district": "1A"} | [GB-SW1A,GB-SW1B)
+(1 row)
+
+SELECT parts(pc) FROM permissions_test WHERE pc % 'NL-1';
+                parts                
+-------------------------------------
+ {"digits": "1012", "letters": "AB"}
+(1 row)
+
+-- everything there is to look at
+SELECT format, name, note FROM postal_code_world WHERE iso2 = 'GI';
+ format |   name    |          note           
+--------+-----------+-------------------------
+ GB     | Gibraltar | GX11 1AA, the UK format
+(1 row)
+
+SELECT name FROM postal_code_parts WHERE iso2 = 'GB' ORDER BY ord;
+   name   
+----------
+ area
+ district
+ sector
+ walk
+(4 rows)
+
+SELECT column_name, locked_to_country FROM postal_code_columns WHERE table_name = 'permissions_test' ORDER BY 1;
+ column_name | locked_to_country 
+-------------+-------------------
+ pc          | 
+ us          | US
+(2 rows)
+
+SELECT c.relname AS not_readable FROM pg_class c JOIN pg_depend d ON d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+     JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'postcode'
+WHERE c.relkind IN ('r', 'v') AND NOT has_table_privilege(c.oid, 'SELECT');
+ not_readable 
+--------------
+(0 rows)
+
+-- but not change the formats
+SELECT add_country_template('XQ', 'NNN');
+ERROR:  permission denied for table postal_code_languages
+SELECT remove_country_format('US');
+ERROR:  permission denied for table postal_code_user_countries
+DELETE FROM postal_code_languages;
+ERROR:  permission denied for table postal_code_languages
+RESET ROLE;
+DROP TABLE permissions_test;
+DROP ROLE regress_postcode_user;

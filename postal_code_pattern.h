@@ -36,12 +36,16 @@
 // '-' themselves, [ ... ] an optional part (nesting allowed): "NNNNN[-NNNN]" means \d{5}(-\d{4})?.
 // A regular expression is written between slashes: "/\d{3}(-\d{2,3})?/".
 //
-// Separators (a space or hyphen the pattern has) may be left out of the input and are put back.
+// Separators (a space or hyphen the pattern has) may be left out of the input and are put back, if there is only one way
+// to do that. Text that is a code (or a prefix of one) just as it stands is always read as that.
 //
 // This file is Postgres-free so the engine can be driven and tested on its own
 // (test_postal_code_pattern.c).
 
 #define PC_PAT_MAX_LEN     40        // longest code, in characters
+#define PC_PAT_MAX_PATTERN 4095      // longest pattern, in characters: every function that parses one refuses more. The
+                                     // syntax tree can be as deep as the pattern is long, and is walked recursively
+#define PC_PAT_MAX_NEST    30        // deepest nesting of ( ) groups, or of [ ] in a template
 #define PC_PAT_MAX_STATES  2048      // states in the compiled automaton
 #define PC_PAT_FIRST       0x20      // the characters a code may contain: 0x20 .. 0x7E
 #define PC_PAT_NCHAR       95
@@ -97,6 +101,12 @@ uint64_t pc_pattern_outcode (const pc_pattern *p, uint64_t rank);
 // pattern is defined.
 typedef struct pc_parts pc_parts;
 
+// Some patterns take a long time to compile or check. If a function is set here, that work calls it now and then
+// and gives up soon after it returns true: the function that was called then fails, or returns an answer that means
+// nothing. So whoever sets it must look, after each call, at whether it had asked to stop -- before using the result.
+typedef bool (*pc_stop_fn) (void);
+void pc_pattern_set_stop (pc_stop_fn fn);
+
 // Compiles the part structure of a regular expression (names included). NULL and a message if it is invalid.
 pc_parts *pc_parts_compile (const char *regex, pc_alloc_fn alloc, char *err, size_t errlen);
 int         pc_parts_count (const pc_parts *p);
@@ -123,11 +133,14 @@ bool pc_pattern_same_codes (const pc_pattern *a, const pc_pattern *b);
 //   1. up to PC_PARTS_EXHAUSTIVE_MAX codes: every code is tried;
 //   2. more codes, but at most PC_PARTS_STATIC_MAX_POSITIONS places in the pattern: an exact analysis of the pattern
 //      itself (two paths through it that put the part boundaries differently over the same text), whatever the size;
-//   3. otherwise: PC_PARTS_SAMPLE codes spread through the pattern. This can miss an ambiguity, so the result
+//   3. otherwise, or if either of those would take more than PC_PARTS_MAX_STEPS or PC_PARTS_MAX_GAP_STEPS steps:
+//      up to PC_PARTS_SAMPLE codes spread through the pattern, within the same number of steps. This can miss an ambiguity, so the result
 //      is PC_CHECK_PARTIAL and says how many codes were looked at.
 #define PC_PARTS_EXHAUSTIVE_MAX        10000000ULL
 #define PC_PARTS_STATIC_MAX_POSITIONS  2000
 #define PC_PARTS_SAMPLE                200000ULL
+#define PC_PARTS_MAX_STEPS             1000000000LL                     // a few seconds
+#define PC_PARTS_MAX_GAP_STEPS         20000000LL
 
 enum { PC_CHECK_UNAMBIGUOUS = 0, PC_CHECK_AMBIGUOUS = 1, PC_CHECK_PARTIAL = 2, PC_CHECK_ERROR = -1 };
 

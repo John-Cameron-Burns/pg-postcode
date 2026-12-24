@@ -1,0 +1,111 @@
+-- A session that has used postal_code carries on when the extension is moved to another schema or that schema is renamed, and
+-- the formats can be changed whatever the search_path.
+\set SHOW_CONTEXT never
+SELECT 'PL-00-950'::postal_code, part('GB-M1 1AA'::postal_code, 'area'), 'US-90210'::postal_code;
+ postal_code | part | postal_code 
+-------------+------+-------------
+ PL-00-950   | M    | US-90210
+(1 row)
+
+CREATE SCHEMA "Other one";
+ALTER EXTENSION postcode SET SCHEMA "Other one";
+SELECT 'PL-00-951'::"Other one".postal_code, "Other one".part('GB-M1 1AA'::"Other one".postal_code, 'area');
+ postal_code | part 
+-------------+------
+ PL-00-951   | M
+(1 row)
+
+ALTER SCHEMA "Other one" RENAME TO "100% other";
+SELECT 'PL-00-952'::"100% other".postal_code, "100% other".part('GB-M2 1AA'::"100% other".postal_code, 'area');
+ postal_code | part 
+-------------+------
+ PL-00-952   | M
+(1 row)
+
+SELECT set_config('search_path', '', false);
+ set_config 
+------------
+ 
+(1 row)
+
+SELECT "100% other".add_country_template('QZ', 'NN-NN');
+ add_country_template 
+----------------------
+ 
+(1 row)
+
+SELECT 'QZ-1234'::"100% other".postal_code;
+ postal_code 
+-------------
+ QZ-12-34
+(1 row)
+
+SELECT "100% other".add_country_template('QZ', '/\d{2}-\d{3}/');
+ add_country_template 
+----------------------
+ 
+(1 row)
+
+SELECT "100% other".add_country_format('QW', 'FR');
+ add_country_format 
+--------------------
+ 
+(1 row)
+
+SELECT 'QZ-12345'::"100% other".postal_code, 'QW-75001'::"100% other".postal_code;
+ postal_code | postal_code 
+-------------+-------------
+ QZ-12-345   | QW-75001
+(1 row)
+
+SELECT "100% other".remove_country_format('QW');
+ remove_country_format 
+-----------------------
+ 
+(1 row)
+
+SELECT "100% other".add_country_format('QW', 'nonsense');
+ERROR:  unknown postal_code format nonsense, must be one of: BR, CA, CZ, FR, GB, IE, LU, US, pattern (or use add_country_template() to define a new one)
+DELETE FROM "100% other".postal_code_languages WHERE iso2 = 'QZ';
+ERROR:  postal_code_languages rows are permanent: stored postal_code values are decoded with them
+HINT:  to change a country's rules, add a new language with add_country_template(); a pattern can only be rewritten in place to one that denotes exactly the same codes, as when naming its parts
+-- renaming a part goes through the trigger as well
+UPDATE "100% other".postal_code_languages SET pattern = '(?<a>\d{2})-\d{3}' WHERE iso2 = 'QZ' AND version = 2;
+SELECT "100% other".part('QZ-12-345'::"100% other".postal_code, 'a');
+ part 
+------
+ 12
+(1 row)
+
+-- the caller's own setting is left alone
+SELECT current_setting('search_path') = '' AS unchanged;
+ unchanged 
+-----------
+ t
+(1 row)
+
+RESET search_path;
+-- moved and rolled back
+BEGIN;
+ALTER EXTENSION postcode SET SCHEMA public;
+SELECT 'PL-00-953'::postal_code;
+ postal_code 
+-------------
+ PL-00-953
+(1 row)
+
+ROLLBACK;
+SELECT 'PL-00-954'::"100% other".postal_code;
+ postal_code 
+-------------
+ PL-00-954
+(1 row)
+
+ALTER EXTENSION postcode SET SCHEMA public;
+SELECT 'PL-00-955'::postal_code, part('QZ-12-345'::postal_code, 'a');
+ postal_code | part 
+-------------+------
+ PL-00-955   | 12
+(1 row)
+
+DROP SCHEMA "100% other";

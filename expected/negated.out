@@ -1,0 +1,81 @@
+-- A negated class does not take in the lower-case letters. [^A] used to have 26 codes that were written in lower case and so
+-- could not be read back.
+SELECT postal_code_pattern_check('/[^A]\d/') AS stored, postal_code_pattern_size('/[^A]/') AS size;
+  stored   | size 
+-----------+------
+ [^a-zA]\d |   68
+(1 row)
+
+SELECT postal_code_pattern_check('/' || postal_code_pattern_check('/[^A]\d/') || '/') AS the_same_again;
+ the_same_again 
+----------------
+ [^a-zA]\d
+(1 row)
+
+SELECT postal_code_pattern_check('/[!-~]/');
+ERROR:  invalid postal code pattern "/[!-~]/": the range !-~ takes in the lower-case letters, which are never used: write it as two
+HINT:  a template (N digit, A letter, X either, [ ] optional: "NNNNN[-NNNN]") or a regular expression between slashes ("/\d{5}(-\d{4})?/")
+SELECT add_country_template('QX', '/[^A-Y ][^0 ]/');
+ add_country_template 
+----------------------
+ 
+(1 row)
+
+SELECT 'QX-Z1'::postal_code, 'QX-z1'::postal_code = 'QX-Z1' AS folded, is_valid_postal_code('QX-Z0'), is_valid_postal_code('QX-A1');
+ postal_code | folded | is_valid_postal_code | is_valid_postal_code 
+-------------+--------+----------------------+----------------------
+ QX-Z1       | t      | f                    | f
+(1 row)
+
+SELECT upper_bound('QX-`') AS bound, upper_bound('QX-`')::text::postal_code = upper_bound('QX-`') AS reads_back;
+ bound | reads_back 
+-------+------------
+ QX-{! | t
+(1 row)
+
+-- One stored before means what it did: Z is still the 59th character from the space, and { still the 92nd
+INSERT INTO postal_code_languages (iso2, version, source, pattern) VALUES ('QY', 1, '/[^A]/', '[^A]');
+SELECT add_country_format('QY', 'pattern');
+ add_country_format 
+--------------------
+ 
+(1 row)
+
+CREATE TEMP TABLE old AS SELECT v::postal_code AS pc FROM unnest(ARRAY['QY-Z', 'QY-{']) v;
+SELECT postal_code_same_codes('[^A]', '[^a-zA]') AS same;
+ same 
+------
+ f
+(1 row)
+
+-- giving it again corrects it, as a new version, and what was stored before still reads the same
+SELECT add_country_template('QY', '/[^A]/');
+ add_country_template 
+----------------------
+ 
+(1 row)
+
+SELECT version, pattern FROM postal_code_languages WHERE iso2 = 'QY' ORDER BY version;
+ version | pattern 
+---------+---------
+       1 | [^A]
+       2 | [^a-zA]
+(2 rows)
+
+SELECT pc, pc = pc::text::postal_code AS current FROM old ORDER BY pc;
+  pc  | current 
+------+---------
+ QY-Z | f
+ QY-{ | f
+(2 rows)
+
+-- an escaped backslash does not escape the $ or / after it
+SELECT postal_code_pattern_check('/A\\$/'), postal_code_pattern_check('/A\\/'), postal_code_pattern_size('/A\\$/');
+ postal_code_pattern_check | postal_code_pattern_check | postal_code_pattern_size 
+---------------------------+---------------------------+--------------------------
+ A\\$                      | A\\                       |                        1
+(1 row)
+
+SELECT postal_code_pattern_check('/A\/');
+ERROR:  invalid postal code pattern "/A\/": a regular expression is written between slashes: /\d{5}/
+HINT:  a template (N digit, A letter, X either, [ ] optional: "NNNNN[-NNNN]") or a regular expression between slashes ("/\d{5}(-\d{4})?/")
